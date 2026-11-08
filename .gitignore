@@ -31,3 +31,13 @@ results/*
 !results/chapter3_statistics_20261006
 !results/chapter3_statistics_20261006_audited
 !results/chapter3_typography_check
+.planning/
+.venv*/
+models/
+*.pt
+*.pth
+*.onnx
+*.torchscript
+configs/*.local.yaml
+configs/*.local.yml
+configs/*.local.json
