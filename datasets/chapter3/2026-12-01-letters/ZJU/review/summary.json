@@ -1,0 +1,170 @@
+{
+  "video": "D:\\I\\ZJU\\有源矩阵\\视觉-工业相机\\视频\\2026-12-01\\camera_20261201_184144_306119\\camera_20261201_184144_306119.avi",
+  "run": "results\\hardware_open_loop\\20261201_184200_b816de6c",
+  "rule": "array_sites_blue_darkgreen_v2",
+  "recording": {
+    "status": "continuous",
+    "captured_frames": 1655,
+    "sdk_missing_between_received": 0,
+    "local_dropped_frames": 0,
+    "ambiguous_sdk_events": 0,
+    "preview_replacements": 0,
+    "capture_host_duration_s": 206.7809711,
+    "capture_host_fps": 7.998801781427557,
+    "scope": "Between first and last SDK buffers received during this recording only"
+  },
+  "decoded": 1655,
+  "live": {
+    "rows": 1050,
+    "recorded_phase_span": [
+      0,
+      42
+    ],
+    "exact_avi_timestamp_matches": 1050,
+    "age_ms": {
+      "50": 129.92,
+      "95": 201.37,
+      "99": 227.83,
+      "100": 240.8
+    },
+    "effective_logged_fps": 5.62,
+    "covered_frames": 1494,
+    "gap_ms": {
+      "50": 125.02,
+      "95": 125.42,
+      "99": 1625.23,
+      "100": 16752.54
+    },
+    "within_250ms": 1050,
+    "last_phase": 42,
+    "final_phase_rows": 6,
+    "final_phase_best_stable_count": 26,
+    "final_phase_last_stable_count": 26,
+    "scope": "only logged fresh hold observations"
+  },
+  "blind": {
+    "vision_ms": {
+      "50": 39.46,
+      "95": 49.23,
+      "99": 62.7,
+      "100": 85.54
+    },
+    "decode_ms": {
+      "50": 93.55,
+      "95": 109.45,
+      "99": 133.29,
+      "100": 179.2
+    },
+    "decode_plus_vision_ms": {
+      "50": 132.76,
+      "95": 157.67,
+      "99": 182.21,
+      "100": 235.28
+    },
+    "speed_vision_fps": 24.48,
+    "speed_with_decode_fps": 7.29,
+    "vision_within_125ms": 1655,
+    "failures": {},
+    "live_cell_agreement": {
+      "compared": 22662,
+      "agreement": 22654
+    },
+    "final_detected": [
+      63,
+      65,
+      68,
+      70,
+      75,
+      79,
+      105,
+      112,
+      115,
+      119,
+      143,
+      152,
+      155,
+      159,
+      181,
+      195,
+      199,
+      221,
+      223,
+      225,
+      228,
+      230,
+      232,
+      235,
+      237,
+      239,
+      387
+    ],
+    "final_stable": [
+      63,
+      65,
+      68,
+      70,
+      75,
+      79,
+      105,
+      112,
+      115,
+      119,
+      143,
+      152,
+      155,
+      159,
+      181,
+      195,
+      199,
+      221,
+      223,
+      225,
+      228,
+      230,
+      232,
+      235,
+      237,
+      239,
+      387
+    ],
+    "last_eight_identical": true,
+    "final_plan_match": [
+      63,
+      65,
+      68,
+      70,
+      75,
+      79,
+      105,
+      112,
+      115,
+      119,
+      143,
+      152,
+      155,
+      159,
+      181,
+      195,
+      199,
+      221,
+      223,
+      225,
+      228,
+      230,
+      232,
+      235,
+      237,
+      239
+    ],
+    "plan_only": [
+      61,
+      72,
+      188,
+      192
+    ],
+    "detected_only": [
+      387
+    ]
+  },
+  "note": "Planned cells and hardware acknowledgements are not ground truth. Replay time is not camera-to-GUI age."
+}

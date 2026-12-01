@@ -1,0 +1,3 @@
+﻿pattern,planned_droplets,targets,final_stable_targets,final_target_coverage_pct,last_driven_phase_peak_stable,extra_stable_electrodes,planned_peak_moves,peak_phases,physical_peak_simultaneous_motion,unique_physical_droplets,global_states_including_0,transitions,request_to_final_phase_ack_s,video_receive_span_s,frames,sdk_gaps,local_drops,live_observations,fresh_logged_age_p95_ms,refill_pauses,extra_manual_intents_applied,applied_transactions,transport_retries_observed,protocol_retransmitted_sequences
+CSE,31,31,31,100.0,28,387,15,13,NA,NA,29,28,124.199,177.776,1423,0,0,748,191.06,0,0,42,NA,0
+ZJU,30,30,26,86.67,26,387,14,14,NA,NA,43,42,186.496,206.781,1655,0,0,1050,201.37,1,6,66,NA,0
