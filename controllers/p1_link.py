@@ -15,7 +15,10 @@ _STATUS = re.compile(
     r"BP:P1M1:([0-9A-F]{8}):PG5=([01]):PG12=([01]):OVP=([01]):"
     r"F=([0-9A-F]{2}):SCAN_OK=([01]):HV=LOCK"
 )
-_COMMAND = re.compile(r"ALL_OFF|(?:BEGIN|COMMIT|ABORT):[0-9]{1,10}|SET:[0-9]{1,3}:[01]|MODE\?|FREQ\?")
+_COMMAND = re.compile(
+    r"ALL_OFF|(?:BEGIN|COMMIT|ABORT):[0-9]{1,10}|SET:[0-9]{1,3}:[01]|"
+    r"BLOCK:[0-9]{1,2}:[0-9A-F]{5}:[0-9A-F]{5}|MODE\?|FREQ\?"
+)
 
 
 class P1Error(RuntimeError):
@@ -171,6 +174,7 @@ class P1Link:
             self.reader.start()
             if not client.all_off() or self.error:
                 raise P1Error(self.error or "启动 ALL_OFF 未确认")
+            client.enable_p1_blocks()
             self._ready = True
             self._emit('backplane_connected')
         except Exception as exc:

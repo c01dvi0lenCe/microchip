@@ -43,6 +43,7 @@ class ElectrodeTransactionClient:
         self._deadline_provider = deadline_provider
         self._cancelled = cancelled
         self._inhibited = ""
+        self._p1_blocks = False
         self.electrode_count = electrode_count
         self.ack_timeout_s = ack_timeout_s
         self.max_retries = max_retries
@@ -158,6 +159,26 @@ class ElectrodeTransactionClient:
             self._emit('all_off_failed', error='ALL_OFF acknowledgement failed')
             return False
 
+    def enable_p1_blocks(self):
+        """Called once after the matching P1 handshake, before the first update."""
+        if self.electrode_count == 420:
+            self._p1_blocks = True
+
+    def _updates(self, changes):
+        if not self._p1_blocks or len(changes) <= 21:
+            for electrode, value in sorted(changes.items()):
+                yield f"SET:{electrode}", str(value)
+            return
+        # One mask and one value per 20 logical IDs. The last group is
+        # 401..420, not a physical row. An unmasked address is left untouched.
+        blocks = {}
+        for electrode, value in changes.items():
+            group, offset = divmod(electrode - 1, 20)
+            mask, bits = blocks.get(group, (0, 0))
+            blocks[group] = mask | (1 << offset), bits | (value << offset)
+        for group, (mask, bits) in sorted(blocks.items()):
+            yield f"BLOCK:{group}", f"{mask:05X}:{bits:05X}"
+
     def _apply_sequence(self, sequence: int, changes: dict[int, int]) -> TransactionResult:
         last_error = "ACK timeout"
         for attempt in range(1, self.max_retries + 2):
@@ -193,20 +214,21 @@ class ElectrodeTransactionClient:
                 continue
 
             sent_all = True
-            for electrode_id, state in sorted(changes.items()):
+            for prefix, payload in self._updates(changes):
                 set_cursor = self._message_cursor()
-                if not self._send_observed(f"SET:{electrode_id}:{state}"):
+                if not self._send_observed(f"{prefix}:{payload}"):
                     sent_all = False
-                    last_error = f"SET:{electrode_id} send failed"
+                    last_error = f"{prefix} send failed"
                     break
+                expected = f"ACK:{sequence}:{prefix}"
                 set_reply = self._wait_for(
                     set_cursor,
-                    lambda line, expected_id=electrode_id: line == f"ACK:{sequence}:SET:{expected_id}"
+                    lambda line, ack=expected: line == ack
                     or line.startswith("ERR:"),
                 )
-                if set_reply != f"ACK:{sequence}:SET:{electrode_id}":
+                if set_reply != expected:
                     sent_all = False
-                    last_error = set_reply or f"SET:{electrode_id} acknowledgement timeout"
+                    last_error = set_reply or f"{prefix} acknowledgement timeout"
                     break
             if not sent_all:
                 continue

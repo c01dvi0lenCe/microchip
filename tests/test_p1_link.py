@@ -57,6 +57,8 @@ class Port:
                 self.reply(f'ACK:{self.seq}:BEGIN')
         elif kind == 'SET':
             self.reply(f'ACK:{self.seq}:SET:{args[0]}')
+        elif kind == 'BLOCK':
+            self.reply(f'ACK:{self.seq}:BLOCK:{args[0]}')
         elif kind == 'COMMIT':
             self.reply(f'ACK:{self.seq}:QUEUED')
             self.reply(f'ACK:{self.seq}:APPLIED')
@@ -206,3 +208,27 @@ class P1LinkTests(unittest.TestCase):
         self.assertFalse(ElectrodeTransactionClient._is_sequence_stage("ACK:2:BEGIN:bad", 2, {"BEGIN"}))
         self.assertFalse(P1Status.parse("BP:P1M1:ABCDEF01:" + GOOD.replace("OVP=1", "OVP=0"),
                                        "ABCDEF01").scan_ok)
+
+    def test_compact_frame_and_sparse_deltas_are_identical_on_decode(self):
+        self.link.connect(self.client)
+        for ids in (range(1, 421), range(1, 421, 4), [20, 21, 400, 401, 420]):
+            changes = {i: int(i % 3 == 0) for i in ids}
+            start = len(self.port.sent)
+            self.assertTrue(self.client.apply_changes(changes).applied)
+            data = [line for line in self.port.sent[start:] if line.startswith(('SET:', 'BLOCK:'))]
+            self.assertLessEqual(len(data), min(len(changes), 21))
+            restored = {}
+            for line in data:
+                parts = line.split(':')
+                if parts[0] == 'SET':
+                    restored[int(parts[1])] = int(parts[2])
+                else:
+                    self.assertRegex(line, r"^BLOCK:[0-9]{1,2}:[0-9A-F]{5}:[0-9A-F]{5}$")
+                    group, mask, value = int(parts[1]), int(parts[2], 16), int(parts[3], 16)
+                    self.assertFalse(value & ~mask)
+                    for bit in range(20):
+                        if mask & 1 << bit:
+                            restored[group * 20 + bit + 1] = int(bool(value & 1 << bit))
+            self.assertEqual(restored, changes)
+            if len(changes) < 21:
+                self.assertTrue(all(line.startswith("SET:") for line in data))
