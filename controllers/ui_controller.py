@@ -130,7 +130,7 @@ class UiControllerMixin:
         self.system_control_card = card
         card.pack(fill="x", pady=(0, 6))
 
-        if self.root.winfo_screenheight()>768:
+        if not self._operator_only and self.root.winfo_screenheight()>768:
             tk.Label(card,text="系统控制",bg=self.colors["panel"],fg=self.colors["text"],
                      font=(self.font_family, 10, "bold")).pack(anchor="w", padx=10, pady=(6, 2))
 
@@ -173,6 +173,10 @@ class UiControllerMixin:
             font=(self.font_family, 9, "bold"),
         )
         self.active_count_label.pack(side="right", padx=(0, 10))
+        if self._operator_only:
+            from .power_panel import PowerPanel
+            row.pack_configure(pady=(4, 4))
+            self.power_panel = PowerPanel(self, card, row)
 
     def _build_auto_control_card(self, parent):
         card = tk.Frame(parent, bg=self.colors["panel"], bd=1, relief="solid")

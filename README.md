@@ -1,18 +1,24 @@
-# 数字微流控视觉平台 · P1M1 电源背板版
+# 数字微流控视觉平台 · P2H1 双路高压背板
 
-面向 20 x 20 核心电极阵列及 20 个外围储液池/废液池（共 420 个逻辑电极）的上位机仿真、路径规划和视觉闭环验证平台。
+在 `main.py` 的主窗口输入主母线目标，ITO 顶板目标自动取一半。状态栏分别显示两路反馈和半桥请求，红色全关同时撤销双路高压请求与阵列选通。连接、启动软件、视觉检测、故障复位和重新连接都不会自动开启高压。
 
-本分支以 `1ee0881` 为基线，仅配套 [P1M1 电源背板固件](https://github.com/c01dvi0lenCe/DropLet-code/tree/codex/backplane-integration-1229)。两个仓库的分支名均为 `codex/backplane-integration-1229`。旧版无背板固件、关断诊断固件、初版监测固件都不能与此上位机建立矩阵会话。
+**先读[双路版使用说明与离线联调](docs/p2h1.md)**。本版可以向配套固件发出真实的硬件控制请求。目前仅有软件验证。未经参考电源、反馈和独立保护核验，不进行实物高压联调。可用 `python -m validation.dual_preview --firmware ../DropLet-code` 在本机离线练习。
 
-**先看[版本识别、离线联调与数据记录](docs/p1m1.md)**。默认断开串口。此版只控制阵列并记录数字许可，不能启动高压、调压或读取真实电压。实际电压与残压只能由合格的独立检测确认。
+| 识别结果 | 界面行为 |
+| --- | --- |
+| [配套 P2H1 固件](https://github.com/c01dvi0lenCe/DropLet-code/tree/codex/backplane-dual-hv-1229) | 支持双路联动、阵列与状态记录。两端分支均为 `codex/backplane-dual-hv-1229`。 |
+| [P1M1 监测版](docs/p1m1.md) | 保留数字监测和阵列控制，锁定高压操作。 |
+| 无背板版、关断诊断版或未知固件 | 无法通过配对，禁止进入控制会话。 |
+
+本分支从监测版 `ef8739d` 开发。工业相机留在电脑端，电极阵列仍有 420 个逻辑地址。
 
 ## 系统边界
 
 - 所有自动任务、路径规划、视觉识别、稳定到达判断和异常恢复均在 PC 上位机运行。
-- STM32F407 只执行电极状态，不处理工业相机图像。
-- 背板固件默认不初始化屏幕。选配触摸只用于断开主机后的本地操作。
+- STM32F407 执行电极状态、双路反馈调节、半桥时序和故障停机。
+- P2H1 使用无屏固件，由上位机操作。
 - 工业相机通过 USB3/厂商 SDK 直接连接 PC；已有MVS采集接口，SDK路径和设备序列号在相机电脑本地配置，实机验收与软件回放分开。
-- 旧记录中的外部电源参数只作历史条件保留。背板版不写入高压设定，也不设置 STM32 扫描频率。
+- P2H1 支持半桥激励频率设定。阵列刷新独立计时，固定标称 300 Hz。
 
 STM32 固件是独立仓库：`https://github.com/c01dvi0lenCe/DropLet-code`。不要把固件文件放入本仓库。
 
@@ -26,6 +32,10 @@ python main.py
 ```
 
 ## 架构
+
+- `controllers/power_panel.py` 管理目标、确认和回读。
+- `controllers/dual_link.py` 与 `controllers/dual_power.py` 负责配对、串口会话、回执检查与通信超时。
+- `dmf/p1_journal.py` 在上位机日志中一并记录高压请求、反馈、故障与阵列事务。
 
 **相机电脑第一次安装或更新：**见[代码、模型下载与无硬件自检](docs/camera-pc-quickstart.md)。已安装的电脑先核对分支，不要覆盖本地 SDK 配置。随后按[30 秒空载录像验收](docs/camera-recording-30s.md)验证实际取帧。默认`main.py`是纯实物操控界面；U-Net 只显示和记录，不自动切换电极。[完整检测部署说明](docs/whole-chip-realtime-vision.md)
 
@@ -62,6 +72,7 @@ python main.py
 python -m py_compile main.py app_controller.py dmf_simulation.py droplet_video_analysis.py
 python -m unittest discover -s tests -v
 python -m validation.closed_loop_chain.run_validation
+python -m validation.dual_pair --firmware ../DropLet-code
 python -m validation.p1_pair --firmware ../DropLet-code
 ```
 
@@ -92,8 +103,8 @@ python -m dmf.vision export-timeseries --results results/pilot/frame_results.csv
 在新的父目录分别获取两个仓库，保留原有项目和本地 SDK 配置。
 
 ```powershell
-git clone --single-branch --branch codex/backplane-integration-1229 https://github.com/c01dvi0lenCe/microchip.git
-git clone --single-branch --branch codex/backplane-integration-1229 https://github.com/c01dvi0lenCe/DropLet-code.git
+git clone --single-branch --branch codex/backplane-dual-hv-1229 https://github.com/c01dvi0lenCe/microchip.git
+git clone --single-branch --branch codex/backplane-dual-hv-1229 https://github.com/c01dvi0lenCe/DropLet-code.git
 git -C microchip status -sb
 git -C DropLet-code status -sb
 ```

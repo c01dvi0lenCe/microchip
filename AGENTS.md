@@ -1,5 +1,13 @@
 # Upper-Computer Handoff
 
+## P2H1 branch scope
+
+On `codex/backplane-dual-hv-1229`, read [the P2H1 operator notes](docs/p2h1.md).
+Only the paired operator window may request dual high voltage. P1M1 stays
+monitor-only. Keep the 2:1 target constraint and keep camera, experiment,
+simulation and test paths free of automatic power activation.
+The P1M1 and external-supply notes below refer to their own targets.
+
 ## P1M1 branch scope
 
 Read docs/p1m1.md for the paired monitor branch. The local paths and external-supply assumptions below are legacy context. Use the operator-only main.py and the shared P1 link. The single-drop research UI is opt-in for tests. Matrix acknowledgements, vision evidence and digital backplane signals do not establish the actual voltage.

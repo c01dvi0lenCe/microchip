@@ -7,6 +7,8 @@ import queue
 from .electrode_transaction import ElectrodeTransactionClient
 from dmf.p1_journal import P1Journal
 from .p1_link import BAUD, P1Link
+from .dual_link import OperatorLink
+from .dual_power import PROFILE as POWER_PROFILE
 from .common import (
     HardwareProtocol,
     LOG_TRIM_BATCH,
@@ -24,8 +26,8 @@ from dmf.recording import clock_stamp
 class HardwareRuntimeMixin:
     def _update_mode_ui(self):
         if self._operator_only:
-            self.root.title('数字微流控上位机 · P1M1 电源背板版 · 阵列控制与状态监测')
-            self.title_label.config(text="数字微流控视觉平台  ·  P1M1 电源背板版")
+            self.root.title('数字微流控上位机 · P2H1 双路高压控制 · 兼容 P1M1 监测')
+            self.title_label.config(text="数字微流控视觉平台  ·  双路高压背板")
             self.port_combobox.config(state='readonly')
             self.btn_refresh.config(state='normal');self.btn_connect.config(state='normal')
             self._set_connection_state(self.is_connected,self.port_combobox.get())
@@ -77,11 +79,15 @@ class HardwareRuntimeMixin:
         elif connected:
             self.btn_connect.config(text="关闭串口", bg=self.colors["success"], activebackground=self.colors["success_hover"])
             status = getattr(self.ser, 'status', None)
-            label = f"P1M1  {port_name}   {status.display()}" if status else f"已连接 {port_name}"
+            label = f"{getattr(self.ser, 'profile', '')}  {port_name}   {status.display()}" if status else f"已连接 {port_name}"
             self.connection_badge.config(text="● " + label, fg="#23695F")
         else:
             self.btn_connect.config(text="打开串口", bg=self.colors["accent"], activebackground=self.colors["accent_hover"])
-            self.connection_badge.config(text="● P1M1 背板未连接", fg="#A33F3F")
+            self.connection_badge.config(text="● P2H1 控制 / P1M1 监测  ·  未连接", fg="#A33F3F")
+        if hasattr(self, "power_panel"):
+            paired = getattr(self.ser, "profile", "") == POWER_PROFILE
+            self.btn_reset.config(text="全关高压与阵列" if paired else "全部关闭")
+            self.power_panel.refresh()
 
     def _set_active_count(self, count):
         self.active_channels = count
@@ -102,6 +108,7 @@ class HardwareRuntimeMixin:
 
     def toggle_connection(self):
         if getattr(self, '_timed_mix_owned', False):
+            self._halt_power_for_worker()
             self._timed_mix_disconnect_requested = True
             self.stop_timed_mixing()
             return
@@ -126,10 +133,12 @@ class HardwareRuntimeMixin:
         events = self._p1_events = queue.SimpleQueue()
         journal = link = None
         try:
-            journal = P1Journal.operator(getattr(self, "backplane_log_root", None))
+            journal = P1Journal.operator(getattr(self, "backplane_log_root", None), paired=self._operator_only)
             stream = self.electrode_event_stream
 
             def record(event):
+                if isinstance(link, OperatorLink) and event['event'] in ('transaction_failed', 'all_off_failed'):
+                    link.emergency("阵列操作未确认，已请求紧急停机")
                 journal.append(event)
                 stream.emit(event)
 
@@ -140,7 +149,7 @@ class HardwareRuntimeMixin:
                 self._queue_backplane_notice(event, stream, events)
 
             port = serial.Serial(port_name, BAUD, timeout=.025, write_timeout=.45)
-            link = P1Link(port, notify=notice)
+            link = (OperatorLink if self._operator_only else P1Link)(port, notify=notice)
             client = ElectrodeTransactionClient(
                 link.send, electrode_count=self.total_channels, ack_timeout_s=.45,
                 max_retries=2, event_observer=record)
@@ -154,7 +163,7 @@ class HardwareRuntimeMixin:
             self._open_loop_release_required = False
             self._clear_local_electrode_display()
             self._set_connection_state(True, port_name)
-            self.log(f"{port_name} P1M1 背板监测已连接，阵列清空已确认。{link.status.display()}")
+            self.log(f"{port_name} {link.profile} 背板已连接，阵列清空已确认。{link.status.display()}")
             self.log(f"背板状态和阵列回执保存在 {journal.path}")
         except Exception as exc:
             if link is not None:
@@ -165,7 +174,7 @@ class HardwareRuntimeMixin:
             self.hardware_state_uncertain = True
             self._set_connection_state(False)
             self.log(f"背板连接失败，未开放阵列控制。{exc}")
-            messagebox.showerror("P1 背板连接失败", str(exc))
+            messagebox.showerror("背板连接失败", str(exc))
 
     def _disconnect_backplane(self, *, released=False):
         link = self.ser
@@ -342,6 +351,9 @@ class HardwareRuntimeMixin:
 
 
     def _hardware_manual_control_blocked(self):
+        if getattr(getattr(self, "ser", None), "matrix_blocked", False) is True:
+            self.log("请等待双路状态稳定或处理故障，本次未修改电极")
+            return True
         if getattr(self, '_timed_mix_owned', False):
             self.log('定时四宫格占用电极，手动操作已忽略')
             return True
@@ -378,8 +390,15 @@ class HardwareRuntimeMixin:
         self.log("自动任务结束：STM32 已确认 ALL_OFF，手动控制已释放")
         return True
 
+    def _halt_power_for_worker(self):
+        if isinstance(self.ser, OperatorLink):
+            self.ser.emergency("运行中请求全关。已中断会话，请重新连接")
+
     def reset_all(self):
+        if hasattr(self, "power_panel"):
+            self.power_panel.dismiss()
         if getattr(self, '_timed_mix_owned', False):
+            self._halt_power_for_worker()
             self._timed_mix_release_requested = True
             self.stop_timed_mixing()
             return
@@ -403,6 +422,8 @@ class HardwareRuntimeMixin:
 
         self._clear_local_electrode_display()
 
+        if hasattr(self, "power_panel"):
+            self.power_panel.refresh()
         if self.is_simulation_mode():
             self.log("仿真后端 -> 全部电极关闭")
             self._render_sim_camera_frame()
@@ -437,6 +458,11 @@ class HardwareRuntimeMixin:
         try:
             while self.ser is not None:
                 event = self._p1_events.get_nowait()
+                if event["event"] == "power_status" and hasattr(self, "power_panel"):
+                    self.power_panel.observe(event)
+                    if event["fault"] and (self.active_channels or self._timed_mix_owned):
+                        self.reset_all()
+                    continue
                 if event["event"] == "state_unknown":
                     self._backplane_lost(event["error"])
                     break
@@ -446,6 +472,14 @@ class HardwareRuntimeMixin:
             pass
         finally:
             if not self.stop_event.is_set():
+                if isinstance(self.ser, OperatorLink):
+                    self.ser.operator_tick()
+                    if self.ser.profile == POWER_PROFILE and self.ser.status:
+                        self.connection_badge.config(
+                            text=f"● {POWER_PROFILE}  {self.port_combobox.get()}   {self.ser.status.display()}",
+                            fg=self.colors["accent"] if self.ser.status.pins_ok else self.colors["danger"])
+                if hasattr(self, "power_panel"):
+                    self.power_panel.refresh()
                 self._p1_after = self.root.after(50, self._drain_backplane_events)
 
     def _backplane_lost(self, reason):
@@ -479,6 +513,15 @@ class HardwareRuntimeMixin:
         self.log(f"修正反馈[{action}] {msg}")
 
     def on_close(self):
+        if hasattr(self, "power_panel"):
+            self.power_panel.dismiss()
+        if getattr(self.ser, "profile", "") == POWER_PROFILE:
+            # Power removal must precede waiting for camera/video I/O.
+            if getattr(self, "_timed_mix_owned", False):
+                self._halt_power_for_worker()
+            else:
+                self._disconnect_backplane()
+                self._open_loop_release_required = False
         if getattr(self, '_timed_mix_owned', False):
             self._timed_mix_release_requested = True
             self.stop_timed_mixing()

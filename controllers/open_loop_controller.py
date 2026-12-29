@@ -309,6 +309,8 @@ class OpenLoopControllerMixin:
 
     def _open_loop_state_rejection(self, expected=None):
         real=not self.is_simulation_mode()
+        if real and getattr(getattr(self, "ser", None), "matrix_blocked", False) is True:
+            return "请等待双路状态稳定或处理故障"
         with self.electrode_event_stream.lock:
             if real and not self.electrode_event_stream.known:
                 return '完整电极状态未知，请重新同步ALL_OFF'

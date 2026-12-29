@@ -58,6 +58,8 @@ class P1Link:
     It never calls Tk. The serial port must have bounded read and write timeouts.
     """
 
+    profile = PROFILE
+
     def __init__(self, port, *, notify=None, handshake_timeout=1.2,
                  heartbeat_interval=.5, heartbeat_timeout=1.5):
         self.port = port
@@ -95,7 +97,7 @@ class P1Link:
     def _emit(self, kind, **values):
         if self.notify:
             try:
-                self.notify(dict(event=kind, **clock_stamp(), profile=PROFILE, session=self._tag, **values))
+                self.notify(dict(event=kind, **clock_stamp(), profile=self.profile, session=self._tag, **values))
             except Exception as exc:
                 self.notice_error = str(exc)
 
@@ -155,7 +157,7 @@ class P1Link:
                 break
             if reply:
                 return reply
-        raise P1Error("未收到 P1 背板监测固件的有效应答")
+        raise P1Error("未收到背板固件的有效应答")
 
     def _observe_status(self, line):
         self.status = P1Status.parse(line, self._tag)
@@ -173,7 +175,7 @@ class P1Link:
             if self._exchange(f"BP:OPEN:{self._tag}") != f"ACK:BP:OPEN:{self._tag}":
                 raise P1Error("背板会话未确认")
             self._paired = True
-            self.reader = threading.Thread(target=self._read, name="P1 monitor RX", daemon=True)
+            self.reader = threading.Thread(target=self._read, name=f"{self.profile} RX", daemon=True)
             self.reader.start()
             if not client.all_off() or self.error:
                 raise P1Error(self.error or "启动 ALL_OFF 未确认")
@@ -202,6 +204,22 @@ class P1Link:
             self._fail(exc)
             return False
 
+    def _dispatch_common(self, line):
+        if line == "ACK:ALL_OFF":
+            with self._lock:
+                expected, self._off_pending = self._off_pending, False
+            if expected:
+                self.client.feed_line(line)
+            else:
+                self._fail("收到未请求的阵列清空回执，需重新连接")
+        elif line.startswith(("ERR:BP", "ERR:RX")):
+            self._fail(line)
+        elif line.startswith("SYNC:"):
+            self._emit("external_sync", line=line)
+            self._fail("外部操作改变了阵列状态，需重新连接")
+        elif not self.client.feed_line(line):
+            self._emit("serial_message", line=line)
+
     def _read(self):
         due = time.monotonic() + self._interval
         pending = None
@@ -224,14 +242,7 @@ class P1Link:
                     pending = None
                 if not line:
                     continue
-                if line == "ACK:ALL_OFF":
-                    with self._lock:
-                        expected, self._off_pending = self._off_pending, False
-                    if expected:
-                        self.client.feed_line(line)
-                    else:
-                        self._fail("收到未请求的阵列清空回执，需重新连接")
-                elif line.startswith("BP:"):
+                if line.startswith("BP:"):
                     if pending is None:
                         self._fail("非预期背板状态回执")
                         continue
@@ -241,13 +252,8 @@ class P1Link:
                         self._observe_status(line)
                     except P1Error as exc:
                         self._fail(exc)
-                elif line.startswith(("ERR:BP", "ERR:RX")):
-                    self._fail(line)
-                elif line.startswith("SYNC:"):
-                    self._emit("external_sync", line=line)
-                    self._fail("外部操作改变了阵列状态，需重新连接")
-                elif not self.client.feed_line(line):
-                    self._emit("serial_message", line=line)
+                else:
+                    self._dispatch_common(line)
         except Exception as exc:
             if not self._stop.is_set():
                 self._fail(exc)
