@@ -47,6 +47,8 @@ def run_experiment(config_path,mode=None,*,source_factory=None,segmenter_factory
     logger=ExperimentLogger(config)
     experiment_id=str(config.get('experiment_id') or Path(config['output_dir']).name)
     source=None;actuator=None;packet=None;step_open=False;last_state=S.UNKNOWN;release_confirmed=None
+    cleanup_ok = None
+    transport_error = ""
     status='incomplete';reason='end of video';processed=0;last_valid=None;first_time=None;last_task_time=None
     evidence_epoch=0;context=None;arrival=None;attempt_index=0;queue_overwrites=0;communication_retry_total=0
     ledger=ArrivalEventLedger();frame_guard=FrameCausalityGuard();epoch_exposure_verified=True
@@ -287,13 +289,17 @@ def run_experiment(config_path,mode=None,*,source_factory=None,segmenter_factory
         # Release AM output even if image recording, source capture or logging fails.
         if actuator is not None:
             try:
-                release=actuator.close();command_log(last_task_time,'Shutdown release',release)
-                release_confirmed=release.accepted
+                release = actuator.close()
+                cleanup_ok = bool(release.accepted)
+                if mode == 'experiment' and not release.simulated:
+                    release_confirmed = bool(release.sent and release.accepted)
+                command_log(last_task_time, 'Shutdown release', release)
                 if not release.accepted:status='error';reason=reason+'; '+release.error
             except Exception as exc:status='error';reason=reason+'; shutdown: '+str(exc)
             # A successful cleanup must not rescind a late transport fault.
             fault = getattr(actuator, "transport_error", "")
             if isinstance(fault, str) and fault:
+                transport_error = fault
                 status = "error"
                 if fault not in reason:
                     reason += "; " + fault
@@ -305,7 +311,7 @@ def run_experiment(config_path,mode=None,*,source_factory=None,segmenter_factory
             if logger.electrode_log.error:status='error';reason+='; '+logger.electrode_log.error
         report={'experiment_id':experiment_id,'run_id':run_id,'mode':mode,'status':status,'reason':reason,'frames':processed,
             'arrival_events_consumed':len(ledger.consumed_steps),'physical_timing_validated':False,
-            'release_confirmed':release_confirmed,
+            'release_confirmed':release_confirmed,'cleanup_ok':cleanup_ok,'transport_error':transport_error,
             'output_dir':config['output_dir'],'synthetic_test_only':config.get('synthetic_test_only',False)}
         try:logger.summary(report)
         finally:logger.close()

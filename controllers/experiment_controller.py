@@ -218,7 +218,9 @@ class ExperimentControllerMixin:
         if self.experiment_output_dir:
             self.log(f'实验结果：{self.experiment_output_dir}')
         if report.get('mode') == 'experiment':
-            self.hardware_state_uncertain = report.get('release_confirmed') is not True
+            self.hardware_state_uncertain = (
+                report.get('release_confirmed') is not True or bool(report.get('transport_error'))
+            )
             if not self.hardware_state_uncertain:
                 self._clear_local_electrode_display()
         if self._experiment_closing:

@@ -1,3 +1,4 @@
+import gc
 import tempfile
 import time
 import threading
@@ -12,6 +13,8 @@ from scripts.create_chapter2_demo import create_demo
 
 class ExperimentGuiTests(unittest.TestCase):
     def setUp(self):
+        # Reclaim stale Tk variables on their owner thread before starting a worker.
+        gc.collect()
         self.root = tk.Tk()
         self.root.withdraw()
         # Legacy adapter regression remains opt-in; normal operator GUI hides it.
@@ -26,6 +29,9 @@ class ExperimentGuiTests(unittest.TestCase):
             self.app.on_close()
         except tk.TclError:
             pass
+        finally:
+            self.app = self.root = None
+            gc.collect()
 
     def test_window_close_waits_for_worker_release(self):
         from controllers.experiment_session import ExperimentSession

@@ -63,7 +63,9 @@ class RunnerTests(unittest.TestCase):
             points = [(190, 190, 6, 6)] * 3 + [(210, 190, 6, 6)] * 4
             config = make_inputs(Path(td), points)
             report = run_experiment(config, actuator_factory=ClosingFault)
-            self.assertTrue(report["release_confirmed"])
+            self.assertTrue(report["cleanup_ok"])
+            self.assertIsNone(report["release_confirmed"])
+            self.assertEqual(report["transport_error"], "ERR:BP_FAULT")
             self.assertEqual(report["status"], "error")
             self.assertIn("ERR:BP_FAULT", report["reason"])
             self.assertEqual(report["arrival_events_consumed"], 1)
@@ -75,6 +77,9 @@ class RunnerTests(unittest.TestCase):
             config=make_inputs(root,points)
             report=run_experiment(config)
             self.assertEqual(report['status'],'complete')
+            self.assertIsNone(report['release_confirmed'])
+            self.assertTrue(report['cleanup_ok'])
+            self.assertEqual(report['transport_error'], '')
             rows=read_rows(root/'results/frames.csv')
             states={r['recognized_state'] for r in rows}
             self.assertTrue({'Stationary','Moving','Partial','Arrived'}<=states,states)

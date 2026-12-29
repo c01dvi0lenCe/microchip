@@ -63,6 +63,8 @@ class ExperimentLogger:
                 'host_duration_clock':'host_perf_counter','applied':'ACK software receive only',
                 'p1_session':'Matched P1M1 session tag for digital status and transactions',
                 'confirmed_count':'ACK of full known snapshot only. Blank means no count on this event.',
+                'cleanup_ok':'Actuator cleanup result, including simulated cleanup.',
+                'release_confirmed':'ALL_OFF acknowledged by the device in experiment mode. Otherwise null if untested.',
                 'exposure_causality':'unknown unless explicit same-domain exposure mapping is supplied',
                 'pipeline_ms_scope':'ingest through command return, excludes image writes',
                 'simulation_ack':'offline/dry_run acceptance is not a real APPLIED ACK'},indent=2),encoding='utf8')
