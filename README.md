@@ -1,20 +1,24 @@
-# 数字微流控视觉平台
+# 数字微流控视觉平台 · P1M1 电源背板版
 
 面向 20 x 20 核心电极阵列及 20 个外围储液池/废液池（共 420 个逻辑电极）的上位机仿真、路径规划和视觉闭环验证平台。
+
+本分支以 `1ee0881` 为基线，仅配套 [P1M1 电源背板固件](https://github.com/c01dvi0lenCe/DropLet-code/tree/codex/backplane-integration-1229)。两个仓库的分支名均为 `codex/backplane-integration-1229`。旧版无背板固件、关断诊断固件、初版监测固件都不能与此上位机建立矩阵会话。
+
+**先看[版本识别、离线联调与数据记录](docs/p1m1.md)**。默认断开串口。此版只控制阵列并记录数字许可，不能启动高压、调压或读取真实电压。实际电压与残压只能由合格的独立检测确认。
 
 ## 系统边界
 
 - 所有自动任务、路径规划、视觉识别、稳定到达判断和异常恢复均在 PC 上位机运行。
 - STM32F407 只执行电极状态，不处理工业相机图像。
-- STM32 板载 LCD/触摸仅用于脱离电脑时的手动电极测试，不承载自动实验。
+- 背板固件默认不初始化屏幕。选配触摸只用于断开主机后的本地操作。
 - 工业相机通过 USB3/厂商 SDK 直接连接 PC；已有MVS采集接口，SDK路径和设备序列号在相机电脑本地配置，实机验收与软件回放分开。
-- 外部电源参数固定记录为 `DC_PULSE=0..400 V, 300 Hz`、`VREF/ITO=200 V`；上位机不调节电源，也不设置 STM32 扫描频率。
+- 旧记录中的外部电源参数只作历史条件保留。背板版不写入高压设定，也不设置 STM32 扫描频率。
 
 STM32 固件是独立仓库：`https://github.com/c01dvi0lenCe/DropLet-code`。不要把固件文件放入本仓库。
 
 ## 运行
 
-**相机电脑本次要录两段视频：先看[逐步操作卡与交回文件清单](docs/camera-pc-two-recordings.md)。** 文末包含可直接交给另一台电脑 Chat 的接手任务。
+默认界面有手动电极和路径规划两个页签。相机录像工作流另见[逐步操作卡](docs/camera-pc-two-recordings.md)。
 
 ```powershell
 python -m pip install -r requirements.txt
@@ -58,6 +62,7 @@ python main.py
 python -m py_compile main.py app_controller.py dmf_simulation.py droplet_video_analysis.py
 python -m unittest discover -s tests -v
 python -m validation.closed_loop_chain.run_validation
+python -m validation.p1_pair --firmware ../DropLet-code
 ```
 
 链路验证器重放移动、混合、分裂、循环、CSE、ZJU 和 CSC，并输出：
@@ -84,56 +89,15 @@ python -m dmf.vision export-timeseries --results results/pilot/frame_results.csv
 
 ## 在另一台电脑同步
 
-两个仓库必须分别克隆到不同目录，不要互相复制文件。新电脑首次获取上位机：
+在新的父目录分别获取两个仓库，保留原有项目和本地 SDK 配置。
 
 ```powershell
-git clone https://github.com/c01dvi0lenCe/microchip.git
-cd microchip
-git fetch origin
-git switch codex/closed-loop-chain-validation
-python -m pip install -r requirements.txt
+git clone --single-branch --branch codex/backplane-integration-1229 https://github.com/c01dvi0lenCe/microchip.git
+git clone --single-branch --branch codex/backplane-integration-1229 https://github.com/c01dvi0lenCe/DropLet-code.git
+git -C microchip status -sb
+git -C DropLet-code status -sb
 ```
 
-新电脑首次获取 STM32 固件：
+## 单液滴实验命令行
 
-```powershell
-git clone https://github.com/c01dvi0lenCe/DropLet-code.git
-cd DropLet-code
-git fetch origin
-git switch codex/closed-loop-chain-validation
-```
-
-已有仓库时，在各自目录分别执行：
-
-```powershell
-git status
-git fetch origin
-git switch codex/closed-loop-chain-validation
-git pull --ff-only
-```
-
-另一台电脑的 Codex 应先阅读两个仓库各自的 `AGENTS.md`。上位机还需阅读 `CONTEXT.md` 和 `docs/implementation-status.md`；固件还需阅读 `README.md` 与协议设计文档。两边都明确规定：LCD 只做手动测试，所有自动任务均由 PC 上位机执行。
-
-## 第二章单液滴实验入口
-
-统一从 `python main.py` 启动，打开 **第二章单液滴实验** 页。
-
-1. 首次使用可点击 **运行离线合成示例（无需硬件）**，观察右侧画面及状态/动作。
-2. 正式运行先复制并填写 `configs/chapter2_experiment.yaml`，点击 **选择配置**。
-3. 选择 `offline`（视频）、`dry_run`（相机试运行）或 `experiment`（相机及 AM 输出）。
-4. 点击 **开始实验**；需要结束时点击 **停止并释放输出**。
-5. 完成后点击 **打开结果目录** 查看 CSV、配置副本和可选图像。每次生成独立运行目录。
-
-实验使用配置中的串口；先关闭手动页的串口连接。实验期间其他控制入口锁定。
-原“第一章硬件测试”页及专属控制代码已删除，手动电极和原有仿真保留。
-
-`run_experiment.py` 保留同一实验引擎的命令行入口，默认不发送 AM 命令。
-配置、U-Net 导出模型接口、相机 SDK 接口、五状态规则、四动作逻辑与日志说明见
-[第二章实验模式](docs/chapter2-experiment.md)。原有多液滴仿真和第二章单液滴策略分别运行。
-
-```powershell
-python scripts/create_chapter2_demo.py --output results/chapter2-demo
-python run_experiment.py --config results/chapter2-demo/transport.yaml
-```
-
-该示例仅验证软件链路，不代表真实 U-Net 或实物闭环已通过验证。
+`main.py` 保留日常操控界面，研究用单滴实验通过 `run_experiment.py` 启动。先在空结果目录运行[离线合成示例](docs/p1m1.md#离线自检)。实验算法与 [记录格式](docs/chapter2-experiment.md) 沿用原研究版本。它与便携平台硬件验证的实测要求分开。

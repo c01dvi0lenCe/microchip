@@ -1,5 +1,7 @@
 # 相机电脑：安装上位机并验证 U-Net
 
+本分支为 [P1M1 电源背板版](p1m1.md)。相机离线检查不需要串口，矩阵控制仅支持同版固件。录像流程中的历史运行条件不能替代实机验收。
+
 适用于 64 位 Windows、64 位 Python 3.14。这个版本支持你开环操作、相机录像、U-Net 检测和同帧结果记录。以下安装和自检不打开相机或串口，不需要重刷 STM32。**不要为了试检测而打开高压。**
 
 只想照着按钮完成本次任务：见[两段视频操作卡、交回文件清单与 Chat 接手任务](camera-pc-two-recordings.md)。本文保留安装、自检命令供相机电脑 Chat 使用。
@@ -9,7 +11,7 @@
 新电脑用 PowerShell：
 
 ```powershell
-git clone --single-branch --branch codex/whole-chip-realtime-vision https://github.com/c01dvi0lenCe/microchip.git
+git clone --single-branch --branch codex/backplane-integration-1229 https://github.com/c01dvi0lenCe/microchip.git
 cd microchip
 ```
 

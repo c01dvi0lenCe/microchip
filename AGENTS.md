@@ -1,5 +1,9 @@
 # Upper-Computer Handoff
 
+## P1M1 branch scope
+
+Read docs/p1m1.md for the paired monitor branch. The local paths and external-supply assumptions below are legacy context. Use the operator-only main.py and the shared P1 link. The single-drop research UI is opt-in for tests. Matrix acknowledgements, vision evidence and digital backplane signals do not establish the actual voltage.
+
 ## Workspace boundary
 
 This repository contains only the PC upper computer:

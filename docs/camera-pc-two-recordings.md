@@ -1,5 +1,7 @@
 # 相机电脑操作卡：更新、加载模型、录两段、交回数据
 
+本分支为 [P1M1 电源背板版](p1m1.md)。相机离线检查不需要串口，矩阵控制仅支持同版固件。录像流程中的历史运行条件不能替代实机验收。
+
 更新日期：2026-11-18。给操作者和相机电脑上的 Chat 共用。
 
 2026-11-25 日常界面已无需手工选区。开启预览后直接自动识别，按需要录制 A/B 段；下文旧版手工检测流程仅作历史对照。
@@ -15,7 +17,7 @@ git status -sb
 git branch --show-current
 ```
 
-分支是 `codex/whole-chip-realtime-vision`，且没有待保留的本地代码改动时：
+分支是 `codex/backplane-integration-1229`，且没有待保留的本地代码改动时：
 
 ```powershell
 git pull --ff-only
@@ -25,7 +27,7 @@ git log -1 --oneline
 若在其他分支、有本地改动，或更新报冲突：**不要强制覆盖**。交给这台电脑的 Chat 检查，或另找空目录克隆：
 
 ```powershell
-git clone --single-branch --branch codex/whole-chip-realtime-vision https://github.com/c01dvi0lenCe/microchip.git
+git clone --single-branch --branch codex/backplane-integration-1229 https://github.com/c01dvi0lenCe/microchip.git
 cd microchip
 ```
 
