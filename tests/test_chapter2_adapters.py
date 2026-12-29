@@ -136,16 +136,13 @@ class AdapterTests(unittest.TestCase):
             self.assertTrue(result.detected)
 
     def test_serial_total_deadline_bounds_ack_wait(self):
-        from collections import deque
-        class Port:
-            def __init__(self,*a,**kw):self.is_open=True;self.lines=deque()
-            def write(self,data):
-                if data==b'ALL_OFF\n':self.lines.append(b'ACK:ALL_OFF\n')
-                return len(data)
-            def readline(self):
-                if self.lines:return self.lines.popleft()
-                time.sleep(.001);return b''
-            def close(self):self.is_open=False
+        from tests.test_p1_link import Port as P1Port
+
+        class Port(P1Port):
+            def __init__(self, *args, **kwargs):
+                super().__init__()
+                self.write_timeout = kwargs['write_timeout']
+                self.confirm_begin = False
         cfg={'serial':{'port':'FAKE','baudrate':115200,'ack_timeout_s':.25,'command_timeout_s':.03,'max_retries':0}}
         with patch('serial.Serial',Port):
             transport=SerialTransport(cfg)
@@ -154,16 +151,18 @@ class AdapterTests(unittest.TestCase):
         self.assertFalse(applied);self.assertLess(elapsed,.10)
 
     def test_serial_total_deadline_also_bounds_blocked_write(self):
-        from collections import deque
-        class Port:
-            def __init__(self,*a,**kw):self.is_open=True;self.lines=deque();self.write_timeout=kw['write_timeout']
-            def write(self,data):
-                if data==b'ALL_OFF\n':self.lines.append(b'ACK:ALL_OFF\n');return len(data)
-                time.sleep(self.write_timeout);raise TimeoutError('blocked write')
-            def readline(self):
-                if self.lines:return self.lines.popleft()
-                time.sleep(.001);return b''
-            def close(self):self.is_open=False
+        from tests.test_p1_link import Port as P1Port
+
+        class Port(P1Port):
+            def __init__(self, *args, **kwargs):
+                super().__init__()
+                self.write_timeout = kwargs['write_timeout']
+
+            def write(self, data):
+                if data.startswith(b"BEGIN:"):
+                    time.sleep(self.write_timeout)
+                    raise TimeoutError('blocked write')
+                return super().write(data)
         cfg={'serial':{'port':'FAKE','baudrate':115200,'ack_timeout_s':.25,'command_timeout_s':.03,'max_retries':0}}
         with patch('serial.Serial',Port):
             transport=SerialTransport(cfg)

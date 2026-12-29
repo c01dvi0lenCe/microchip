@@ -202,6 +202,4 @@ class SingleElectrodeCycleMixin:
         self.log('单电极循环结束' + (f'：{error}' if error else ''))
         if self._timed_mix_disconnect_requested:
             self._timed_mix_disconnect_requested = False
-            if self.ser:
-                self.ser.close()
-            self._set_connection_state(False)
+            self._disconnect_backplane(released=released)

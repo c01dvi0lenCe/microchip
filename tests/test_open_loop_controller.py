@@ -248,7 +248,8 @@ class RouteStartupTests(unittest.TestCase):
             elif line=='ALL_OFF':
                 client.feed_line('ACK:ALL_OFF')
             return len(payload)
-        app.ser=SimpleNamespace(write=write,close=lambda:None,is_open=True,in_waiting=0)
+        app.ser=SimpleNamespace(send=lambda line: write((line + "\r\n").encode("ascii")),
+                                close=lambda: app.electrode_transactions.all_off(), is_open=True)
         app.is_connected=True
         app.electrode_transactions.ack_timeout_s=2
         app.electrode_transactions.max_retries=0
@@ -263,7 +264,7 @@ class RouteStartupTests(unittest.TestCase):
                 self.commit.wait(2); self.ack()
         app.is_connected=False; app.ser=None; app._open_loop_release_required=False
         for token in self.root.tk.call('after','info'):self.root.after_cancel(token)
-        app.on_close(); app.recv_thread.join(2); self.temp.cleanup()
+        app.on_close(); self.temp.cleanup()
         del self.app,self.root,app
         gc.collect()
 
@@ -404,7 +405,7 @@ class RouteStartupTests(unittest.TestCase):
         self.ack();self.assertTrue(self.commit.wait(2));self.ack()
         self.assertFalse(a._timed_mix_owned);self.assertFalse(a.is_connected)
         self.assertNotIn('SET:45:1',self.lines)
-        self.assertEqual(self.lines[-4:],['BEGIN:22','SET:44:0','SET:45:0','COMMIT:22'])
+        self.assertEqual(self.lines[-5:],['BEGIN:22','SET:44:0','SET:45:0','COMMIT:22','ALL_OFF'])
 
     def test_visual_group_waits_for_both_and_matching_ack_then_verifies_terminal(self):
         import time

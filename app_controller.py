@@ -1,5 +1,7 @@
 """Tkinter composition root for the digital microfluidics visual platform."""
 
+import queue
+
 from controllers.common import (
     AStarPlanner,
     DropletDetector,
@@ -99,7 +101,10 @@ class STM32MatrixController(
         self.pitch_mm = ELECTRODE_PITCH_MM
         self.total_channels = len(LAYOUT_CELLS)
 
-        self.ser = None
+        self.ser = None  # P1Link when connected, never an unverified serial port
+        self._p1_events = queue.SimpleQueue()
+        self._p1_journal = None
+        self._p1_after = None
         self.is_connected = False
         self.hardware_state_uncertain = False
         self.hardware_auto_owned = False
@@ -324,8 +329,7 @@ class STM32MatrixController(
             self._schedule_manual_simulation_loop()
         self._schedule_planning_job_poll()
 
-        self.recv_thread = threading.Thread(target=self.receive_data, daemon=True)
-        self.recv_thread.start()
+        self._p1_after = self.root.after(50, self._drain_backplane_events)
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.bind("<Control-z>", self.on_undo_shortcut)
         self.root.bind("<Control-Z>", self.on_undo_shortcut)

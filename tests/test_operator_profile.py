@@ -457,7 +457,7 @@ class SimulatorProfileTests(unittest.TestCase):
             self.assertEqual(app.mode_var.get(),'仿真')
             self.assertTrue(app.is_simulation_mode())
             self.assertEqual(len(app.buttons),420)
-            with patch.object(app,'_timed_mix_send_line') as send:
+            with patch.object(app,'_send_transaction_line') as send:
                 app.toggle_connection();send.assert_not_called()
             self.assertFalse(app.is_connected)
             self.assertIsNotNone(app.sim_camera)

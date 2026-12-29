@@ -49,7 +49,6 @@ class SingleElectrodeCycleTests(unittest.TestCase):
         for after_id in self.root.tk.call('after', 'info'):
             self.root.after_cancel(after_id)
         self.app.on_close()
-        self.app.recv_thread.join(2)
         self.temp.cleanup()
         self.port_guard.stop()
         self.serial_guard.stop()
@@ -83,7 +82,8 @@ class SingleElectrodeCycleTests(unittest.TestCase):
                 client.feed_line('ACK:ALL_OFF')
             return len(payload)
 
-        self.app.ser = SimpleNamespace(write=send, close=lambda: None, is_open=True, in_waiting=0)
+        self.app.ser = SimpleNamespace(send=lambda line: send((line + "\r\n").encode("ascii")),
+                                       close=lambda released=False: released, is_open=True)
         self.app.is_connected = True
         self.app.electrode_transactions.ack_timeout_s = .015
         self.app.electrode_transactions.max_retries = 0

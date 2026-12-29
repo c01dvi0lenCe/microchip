@@ -200,13 +200,9 @@ class SharedManualTests(unittest.TestCase):
 
     def test_unsolicited_sync_does_not_repaint_shared_session_as_applied(self):
         self.start()
-        def read():
-            self.app.stop_event.set()
-            return b'SYNC:350:1\r\n'
-        self.app.ser=SimpleNamespace(in_waiting=1,readline=read,close=lambda:None,is_open=True)
-        with patch.object(self.root,'after',side_effect=lambda _delay,fn,*args:fn(*args)), \
-                patch('controllers.hardware_runtime.time.sleep'):
-            self.app.receive_data()
+        self.app._queue_backplane_notice(
+            dict(event="state_unknown", line="SYNC:350:1", error="external update"),
+            self.app.electrode_event_stream, self.app._p1_events)
         self.assertEqual(self.app.buttons[350]['state'],0)
         self.assertFalse(self.app.electrode_event_stream.known)
         self.app._timed_mix_tick()
@@ -218,13 +214,10 @@ class SharedManualTests(unittest.TestCase):
         def invalidate(event):
             emit(event)
             if event['event']=='state_unknown': self.app.stop_timed_mixing()
-        def read():
-            self.app.stop_event.set(); return b'SYNC:350:1\r\n'
-        self.app.ser=SimpleNamespace(in_waiting=1,readline=read,close=lambda:None,is_open=True)
-        with patch.object(self.app.electrode_event_stream,'emit',side_effect=invalidate), \
-                patch.object(self.root,'after',side_effect=lambda _delay,fn,*args:fn(*args)), \
-                patch('controllers.hardware_runtime.time.sleep'):
-            self.app.receive_data()
+        with patch.object(self.app.electrode_event_stream,'emit',side_effect=invalidate):
+            self.app._queue_backplane_notice(
+                dict(event="state_unknown", line="SYNC:350:1", error="external update"),
+                self.app.electrode_event_stream, self.app._p1_events)
         self.assertFalse(self.app._timed_mix_owned)
         self.assertEqual(self.app.buttons[350]['state'],0)
 

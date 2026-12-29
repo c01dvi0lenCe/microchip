@@ -1,70 +1,62 @@
 """Mode-gated AM adapter; electrical ACK and visual confirmation stay separate."""
 from dataclasses import dataclass
-import threading
 import time
+
 from controllers.electrode_transaction import ElectrodeTransactionClient
+from controllers.p1_link import BAUD, P1Link
 
-
-class DeadlineTransactionClient(ElectrodeTransactionClient):
-    """Reuse protocol semantics while bounding the entire experiment command."""
-    def __init__(self,*args,deadline_provider,cancelled,**kwargs):
-        super().__init__(*args,**kwargs)
-        self.deadline_provider=deadline_provider;self.cancelled=cancelled
-
-    def _wait_for(self,cursor,predicate):
-        deadline=min(time.monotonic()+self.ack_timeout_s,self.deadline_provider())
-        with self._condition:
-            while True:
-                if self.cancelled():return None
-                remaining=deadline-time.monotonic()
-                if remaining<=0:return None
-                for index in range(cursor,len(self._messages)):
-                    line=self._messages[index]
-                    if predicate(line):
-                        self._matched_time=self._message_times[index]
-                        return line
-                self._condition.wait(min(remaining,.05))
+# Compatibility for offline instrumentation. Both entry points now use one waiter.
+DeadlineTransactionClient = ElectrodeTransactionClient
 
 
 class SerialTransport:
-    def __init__(self,config):
+    """Only constructed for an explicitly enabled physical experiment."""
+
+    def __init__(self, config):
         import serial
-        cfg=config['serial'];self.config=cfg;self.closed=False;self.deadline=None;self.error=''
-        self.last_command_sent=False;self.releasing=False
-        self._observer=config.get('_transaction_observer')
-        self.emergency=config.get('_emergency',lambda:False)
-        self.port=serial.Serial(cfg['port'],cfg['baudrate'],timeout=.05,write_timeout=cfg['ack_timeout_s'])
-        self.client=DeadlineTransactionClient(self._send,ack_timeout_s=cfg['ack_timeout_s'],max_retries=cfg['max_retries'],
+
+        cfg = self.config = config["serial"]
+        if cfg["baudrate"] != BAUD:
+            raise ValueError(f"P1M1 requires {BAUD} baud")
+        self.closed = False
+        self.deadline = None
+        self.error = ""
+        self.last_command_sent = self._released = False
+        self._observer = config.get("_transaction_observer")
+        self.emergency = config.get("_emergency", lambda: False)
+        if self.emergency():
+            raise InterruptedError("experiment stop requested")
+        self.port = serial.Serial(cfg["port"], BAUD, timeout=.025, write_timeout=cfg["ack_timeout_s"])
+        self.link = P1Link(self.port, notify=self._link_event)
+        self.client = ElectrodeTransactionClient(
+            self._send,
+            ack_timeout_s=cfg["ack_timeout_s"],
+            max_retries=cfg["max_retries"],
             event_observer=self._observe_transaction,
-            deadline_provider=lambda:self.deadline or float('inf'),
-            cancelled=lambda:not self.releasing and (self.emergency() or bool(self.error)))
-        self.reader=threading.Thread(target=self._read,daemon=True);self.reader.start()
-        # Establish a known released state before submitting any new drive command.
-        if not self.release():
-            self.close();raise RuntimeError('startup ALL_OFF was not acknowledged')
+            deadline_provider=lambda: self.deadline or float("inf"),
+            cancelled=lambda: self.emergency() or bool(self.error),
+        )
+        self.link.connect(self.client)
+        self._released = True
 
-    def _read(self):
-        try:
-            while not self.closed:
-                raw=self.port.readline()
-                if raw:self.client.feed_line(raw.decode('ascii',errors='replace').strip())
-        except Exception as exc:self.error=str(exc);self.client.feed_line('ERR:SERIAL_DISCONNECTED')
+    def _link_event(self, event):
+        if event["event"] == "state_unknown":
+            self.error = event["error"]
+        if self._observer:
+            self._observer(event)
 
-    def _send(self,line):
-        if line!='ALL_OFF' and (self.emergency() or self.error):return False
-        if self.deadline is not None and time.monotonic()>self.deadline:return False
-        try:
-            remaining=self.deadline-time.monotonic() if self.deadline is not None else self.config['ack_timeout_s']
-            if remaining<=0:return False
-            self.port.write_timeout=min(self.config['ack_timeout_s'],remaining)
-            payload=(line+'\n').encode('ascii')
-            written=self.port.write(payload)
-            self.last_command_sent=self.last_command_sent or written>0
-            return written==len(payload)
-        except Exception as exc:self.error=str(exc);return False
+    def _send(self, line):
+        if line != "ALL_OFF" and (self.emergency() or self.error):
+            return False
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            return False
+        ok = self.link.send(line, deadline=self.deadline)
+        self.last_command_sent |= ok
+        return ok
 
     def apply(self,changes):
-        self.last_command_sent=False;self.releasing=False
+        self._released = False
+        self.last_command_sent=False
         self.last_applied_monotonic_ns=None;self.last_applied_perf_counter_ns=None
         self.last_request_id='';self.last_requested_perf_counter_ns=None;self.last_communication_retries=0
         self.deadline=time.monotonic()+self.config['command_timeout_s']
@@ -85,14 +77,17 @@ class SerialTransport:
         if self._observer is not None:self._observer(event)
 
     def release(self):
-        self.last_command_sent=False;self.releasing=True
-        self.deadline=time.monotonic()+self.config['command_timeout_s']
-        try:return self.client.all_off()
-        finally:self.releasing=False
+        self.last_command_sent = False
+        self.deadline = time.monotonic() + self.config["command_timeout_s"]
+        self._released = self.client.all_off()
+        return self._released
 
     def close(self):
-        self.closed=True
-        if self.port.is_open:self.port.close()
+        if not self.closed:
+            self.closed = True
+            self.deadline = time.monotonic() + self.config["command_timeout_s"]
+            self._released = self.link.close(released=self._released)
+        return self._released
 
 
 @dataclass(frozen=True)

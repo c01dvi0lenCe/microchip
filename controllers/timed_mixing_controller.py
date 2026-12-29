@@ -87,14 +87,6 @@ class TimedMixingControllerMixin:
         self._timed_mix_tick()
         return True
 
-    def _timed_mix_send_line(self, command):
-        # This worker path must never call Tk, connection toggles or GUI logs.
-        ser = self.ser
-        if not self.is_connected or ser is None:
-            return False
-        ser.write((command + '\r\n').encode('utf-8'))
-        return True
-
     def _timed_mix_submit(self, eid):
         if self._timed_mix_kind=='pair_cycle':
             self.pair_controls.status.set('等待配对电极关闭回执' if eid==0 else '等待同步切换回执')

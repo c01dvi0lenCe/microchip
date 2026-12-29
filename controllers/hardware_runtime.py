@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import queue
+
+from .electrode_transaction import ElectrodeTransactionClient
+from .p1_journal import P1Journal
+from .p1_link import BAUD, P1Link
 from .common import (
     HardwareProtocol,
     LOG_TRIM_BATCH,
@@ -70,7 +75,9 @@ class HardwareRuntimeMixin:
             self.connection_badge.config(text="● 仿真模式", fg=self.colors["accent"])
         elif connected:
             self.btn_connect.config(text="关闭串口", bg=self.colors["success"], activebackground=self.colors["success_hover"])
-            self.connection_badge.config(text=f"● 已连接 {port_name}", fg="#23695F")
+            status = getattr(self.ser, 'status', None)
+            label = f"P1  {port_name}   {status.display()}" if status else f"已连接 {port_name}"
+            self.connection_badge.config(text="● " + label, fg="#23695F")
         else:
             self.btn_connect.config(text="打开串口", bg=self.colors["accent"], activebackground=self.colors["accent_hover"])
             self.connection_badge.config(text="● 未连接", fg="#A33F3F")
@@ -103,39 +110,91 @@ class HardwareRuntimeMixin:
             self.log("仿真模式不需要打开串口")
             return
 
-        if not self.is_connected:
-            try:
-                port = self.port_combobox.get()
-                if not port:
-                    messagebox.showwarning("提示", "请选择串口")
-                    return
-                self.ser = serial.Serial(port, 115200, timeout=0.5)
-                try:
-                    self.ser.reset_input_buffer()
-                    self.ser.reset_output_buffer()
-                except Exception:
-                    pass
-                self._set_connection_state(True, port)
-                if not self.electrode_transactions.all_off():
-                    self.hardware_state_uncertain = True
-                    self.log(f"连接到 {port}，但会话同步 ALL_OFF 未确认，已断开")
-                    self.ser.close()
-                    self._set_connection_state(False)
-                    return
-                self.hardware_state_uncertain = False
-                self.hardware_auto_owned = False
-                self._open_loop_release_required = False
-                self._clear_local_electrode_display()
-                self.log(f"成功连接到 {port}，STM32 已确认 ALL_OFF，会话序列已同步")
-            except Exception as exc:
-                messagebox.showerror("错误", str(exc))
-        else:
-            if not self._release_open_loop_hardware():
-                return
-            if self.ser:
-                self.ser.close()
+        if self.is_connected:
+            self._disconnect_backplane()
+            return
+        port_name = self.port_combobox.get()
+        if not port_name:
+            messagebox.showwarning("提示", "请选择串口")
+            return
+        self._connect_backplane(port_name)
+
+    def _connect_backplane(self, port_name):
+        # Each connection has a fresh transaction client and queue. Old reader
+        # callbacks cannot satisfy a waiter or repaint a subsequent session.
+        events = self._p1_events = queue.SimpleQueue()
+        journal = link = None
+        try:
+            journal = P1Journal(getattr(self, "backplane_log_root", None))
+            stream = self.electrode_event_stream
+
+            def record(event):
+                journal.append(event)
+                stream.emit(event)
+
+            def notice(event):
+                # Called on the serial thread. Invalidate immediately, update Tk
+                # only on the UI thread. No root.after from a blocked ACK waiter.
+                journal.append(event)
+                self._queue_backplane_notice(event, stream, events)
+
+            port = serial.Serial(port_name, BAUD, timeout=.025, write_timeout=.45)
+            link = P1Link(port, notify=notice)
+            client = ElectrodeTransactionClient(
+                link.send, electrode_count=self.total_channels, ack_timeout_s=.45,
+                max_retries=2, event_observer=record)
+            link.connect(client)
+            if not link.ready:
+                raise RuntimeError(link.error or "背板连接异常")
+            self.ser = link
+            self._p1_journal = journal
+            self.electrode_transactions = client
+            self.hardware_state_uncertain = self.hardware_auto_owned = False
+            self._open_loop_release_required = False
+            self._clear_local_electrode_display()
+            self._set_connection_state(True, port_name)
+            self.log(f"{port_name} P1M1 背板监测已连接，阵列清空已确认。{link.status.display()}")
+            self.log(f"背板状态和阵列回执保存在 {journal.path}")
+        except Exception as exc:
+            if link is not None:
+                link.close()
+            if journal is not None:
+                journal.close()
+            self.ser = self._p1_journal = None
+            self.hardware_state_uncertain = True
             self._set_connection_state(False)
-            self.log("串口已断开")
+            self.log(f"背板连接失败，未开放阵列控制。{exc}")
+            messagebox.showerror("P1 背板连接失败", str(exc))
+
+    def _disconnect_backplane(self, *, released=False):
+        link = self.ser
+        if link is None:
+            self._set_connection_state(False)
+            return False
+        confirmed = False
+        try:
+            confirmed = bool(link.close(released=True) if released else link.close())
+        except Exception as exc:
+            self.log(f"关闭背板连接出错，{exc}")
+        finally:
+            if self._p1_journal is not None:
+                problem = self._p1_journal.close()
+                if problem:
+                    self.log(f"背板记录不完整，{problem}")
+                self._p1_journal = None
+            self.ser = None
+            self._set_connection_state(False)
+        self.hardware_state_uncertain = not confirmed or bool(getattr(link, "error", ""))
+        self.hardware_auto_owned = not confirmed
+        self._open_loop_release_required = False
+        if confirmed:
+            self._clear_local_electrode_display()
+            self.log("背板已断开，已确认清空阵列缓冲。该回执不代表高压端已放电。")
+        else:
+            self.log("背板已断开，未收到 ALL_OFF 确认，阵列状态未知。")
+        if self.hardware_state_uncertain:
+            self.connection_badge.config(text="● 已断开 · 状态待核查", fg=self.colors["danger"])
+        return confirmed
 
     def send_command(self, command, log_send=True):
         if self._experiment_active:
@@ -145,28 +204,18 @@ class HardwareRuntimeMixin:
             if log_send:
                 self.log(f"仿真执行 -> {command}")
             return True
-
-        if self.is_connected and self.ser:
-            full_cmd = command + "\r\n"
-            try:
-                self.ser.write(full_cmd.encode("utf-8"))
-                if log_send:
-                    self.log(f"发送 -> {command}")
-                return True
-            except Exception as exc:
-                self.log(f"发送出错: {exc}")
-                self.toggle_connection()
-                return False
-
+        # All physical changes use acknowledged atomic transactions. A raw
+        # command from the UI must not bypass ownership or create a second sender.
+        if command not in ("FREQ?", "MODE?"):
+            return False
+        sent = bool(self.is_connected and self.ser and self.ser.send(command))
         if log_send:
-            self.log(f"未发送(串口未连接) -> {command}")
-        return False
+            self.log(("已发送 " if sent else "未发送 ") + command)
+        return sent
 
     def _send_transaction_line(self, command):
-        import threading
-        if threading.current_thread() is getattr(self, '_timed_mix_worker', None):
-            return self._timed_mix_send_line(command)
-        return self.send_command(command, log_send=False)
+        # Initial client before connection. A real session binds its own sender.
+        return bool(self.is_connected and self.ser and self.ser.send(command))
 
     def _submit_auto_electrode_changes(self, changes):
         if self.is_simulation_mode() or not changes:
@@ -190,7 +239,7 @@ class HardwareRuntimeMixin:
 
             self._open_loop_release_required = False
             self._clear_local_electrode_display()
-            status = "闭环: 通信失败，已安全全关"
+            status = "闭环: 通信失败，阵列清空已确认"
         else:
             self.hardware_state_uncertain = True
             self.hardware_auto_owned = True
@@ -373,43 +422,41 @@ class HardwareRuntimeMixin:
             self._set_active_count(new_count)
         self._draw_matrix_canvas()
 
-    def receive_data(self):
-        while not self.stop_event.is_set():
-            if self.is_connected and self.ser:
-                try:
-                    if self.ser.in_waiting:
-                        line = self.ser.readline().decode("utf-8", errors="ignore").strip()
-                        if line:
-                            if self.electrode_transactions.feed_line(line):
-                                if line.startswith("ERR:"):
-                                    self.root.after(0, self.log, f"STM32 协议错误 <- {line}")
-                            elif line.startswith("SYNC:"):
-                                # Capture before invalidation: Tk may finish the
-                                # session concurrently after observing unknown.
-                                shared_open_loop = self._shared_open_loop_manual()
-                                if hasattr(self, 'electrode_event_stream'):
-                                    self.electrode_event_stream.emit(dict(event='state_unknown',
-                                        **clock_stamp(), line=line, error='external state sync requires resynchronization'))
-                                parts = line.split(":")
-                                if len(parts) == 3:
-                                    try:
-                                        p_id = int(parts[1])
-                                        p_state = int(parts[2])
-                                        if shared_open_loop:
-                                            self.root.after(0, self.log, '开环收到外部SYNC：状态未知，保留最后APPLIED显示并停止后续请求')
-                                        else:
-                                            self.root.after(0, self.update_ui_only, p_id, p_state)
-                                    except ValueError:
-                                        self.root.after(0, self.log, f"同步数据格式错误: {line}")
-                            else:
-                                self.root.after(0, self.log, f"收到 <- {line}")
-                except Exception as exc:
-                    if hasattr(self, 'electrode_event_stream'):
-                        self.electrode_event_stream.emit(dict(event='state_unknown',
-                            **clock_stamp(), error=f'serial receive failed: {exc}'))
-                    self.root.after(0, self.log, f"接收错误: {exc}")
-                    time.sleep(1)
-            time.sleep(0.01)
+    @staticmethod
+    def _queue_backplane_notice(event, stream, events):
+        # Never paint a local SYNC as a PC-confirmed frame, even if the
+        # owner finishes its task while listeners process invalidation.
+        events.put(event)
+        if event["event"] == "state_unknown":
+            stream.emit(event)
+
+    def _drain_backplane_events(self):
+        if self.stop_event.is_set():
+            return
+        try:
+            while self.ser is not None:
+                event = self._p1_events.get_nowait()
+                if event["event"] == "state_unknown":
+                    self._backplane_lost(event["error"])
+                    break
+                if event["event"] == "serial_message":
+                    self.log("背板 " + event["line"])
+        except queue.Empty:
+            pass
+        finally:
+            if not self.stop_event.is_set():
+                self._p1_after = self.root.after(50, self._drain_backplane_events)
+
+    def _backplane_lost(self, reason):
+        self.auto_running = False
+        self.hardware_state_uncertain = True
+        self.log(f"背板通信中断，已阻止继续写入。{reason}")
+        self.connection_badge.config(text="● 背板状态异常", fg=self.colors["danger"])
+        if self._timed_mix_owned:
+            self._timed_mix_disconnect_requested = True
+            self.stop_timed_mixing()
+        else:
+            self._disconnect_backplane()
 
     def log(self, msg):
         timestamp = time.strftime("%H:%M:%S")
@@ -460,6 +507,8 @@ class HardwareRuntimeMixin:
                 self.log('正在结束相机录像并保存时间/电极日志，请稍候')
             self.root.after(50, self.on_close)
             return
+        if self.ser is not None:
+            self._disconnect_backplane()
         self.stop_event.set()
         observer=getattr(self,'_letter_observer',None)
         if observer is not None:observer.shutdown()
@@ -469,15 +518,13 @@ class HardwareRuntimeMixin:
             self._hardware_camera_stop.set()
         if getattr(self, "_hardware_camera_source", None) is not None:
             self._hardware_camera_source.close()
-        for after_id in (self.auto_after_id, self.camera_after_id, self.manual_after_id,
+        for after_id in (self._p1_after, self.auto_after_id, self.camera_after_id, self.manual_after_id,
                          self.planning_poll_after_id, self.experiment_after_id, self.sash_after_id):
             if after_id is not None:
                 try:
                     self.root.after_cancel(after_id)
                 except Exception:
                     pass
-        if self.ser and self.ser.is_open:
-            self.ser.close()
         if self.camera_thread:
             self.camera_thread.join(timeout=1)
         self.root.destroy()

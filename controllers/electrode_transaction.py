@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import secrets
+from numbers import Integral
 import threading
 import time
 import uuid
@@ -35,8 +36,13 @@ class ElectrodeTransactionClient:
         max_retries: int = 2,
         initial_sequence: int | None = None,
         event_observer: Callable[[dict], None] | None = None,
+        deadline_provider: Callable[[], float] | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ):
         self._send_line = send_line
+        self._deadline_provider = deadline_provider
+        self._cancelled = cancelled
+        self._inhibited = ""
         self.electrode_count = electrode_count
         self.ack_timeout_s = ack_timeout_s
         self.max_retries = max_retries
@@ -52,6 +58,17 @@ class ElectrodeTransactionClient:
         self._sequence = ''
         self._attempt = 0
 
+    def inhibit(self, reason: str) -> None:
+        """Cancel this session immediately. ALL_OFF may still be sent and acknowledged."""
+        with self._condition:
+            self._inhibited = self._inhibited or reason or "session ended"
+            self._condition.notify_all()
+
+    def _blocked(self) -> bool:
+        if self._sequence == "ALL_OFF":
+            return False
+        return bool(self._inhibited or (self._cancelled and self._cancelled()))
+
     def _emit(self, event, *, stamp=None, **fields):
         payload = dict(event=event, **(stamp or clock_stamp()),
             request_id=self._request_id, sequence=self._sequence, attempt=self._attempt, **fields)
@@ -63,6 +80,8 @@ class ElectrodeTransactionClient:
                 self.observer_error = str(exc)
 
     def _send_observed(self, line):
+        if self._blocked():
+            return False
         self._emit('send_requested', line=line)
         try:
             ok = self._send_line(line)
@@ -81,7 +100,7 @@ class ElectrodeTransactionClient:
         the caller can avoid presenting routine ACK traffic as device output.
         """
 
-        line = line.strip()
+        line = line.rstrip("\r\n")
         if not (line.startswith("ACK:") or line.startswith("ERR:")):
             return False
         stamp = clock_stamp()
@@ -97,6 +116,8 @@ class ElectrodeTransactionClient:
         with self._transaction_lock:
             self._clear_messages()
             sequence = self._next_sequence
+            if not 1 <= sequence <= 0xFFFFFFFF:
+                return TransactionResult(sequence, 0, False, "sequence exhausted; require ALL_OFF")
             self._next_sequence += 1
             self._request_id = uuid.uuid4().hex
             self._sequence = sequence
@@ -104,6 +125,8 @@ class ElectrodeTransactionClient:
             self._emit('transaction_requested', changes=normalized)
             try:
                 result = self._apply_sequence(sequence, normalized)
+                if self._blocked():
+                    result = TransactionResult(sequence, result.attempts, False, self._inhibited or "cancelled")
             except Exception as exc:
                 self._emit('transaction_failed', changes=normalized, error=str(exc))
                 raise
@@ -139,6 +162,8 @@ class ElectrodeTransactionClient:
         last_error = "ACK timeout"
         for attempt in range(1, self.max_retries + 2):
             self._attempt = attempt
+            if self._blocked():
+                return TransactionResult(sequence, attempt, False, self._inhibited or "cancelled")
             begin_cursor = self._message_cursor()
             if not self._send_observed(f"BEGIN:{sequence}"):
                 last_error = "serial send failed"
@@ -202,8 +227,12 @@ class ElectrodeTransactionClient:
 
     def _wait_for(self, cursor: int, predicate: Callable[[str], bool]) -> str | None:
         deadline = time.monotonic() + self.ack_timeout_s
+        if self._deadline_provider:
+            deadline = min(deadline, self._deadline_provider())
         with self._condition:
             while True:
+                if self._blocked() or (self._deadline_provider and time.monotonic() >= deadline):
+                    return None
                 for index in range(cursor, len(self._messages)):
                     line = self._messages[index]
                     if predicate(line):
@@ -212,7 +241,8 @@ class ElectrodeTransactionClient:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None
-                self._condition.wait(remaining)
+                cursor = len(self._messages)
+                self._condition.wait(min(.05, remaining) if self._cancelled else remaining)
 
     def _message_cursor(self) -> int:
         with self._condition:
@@ -225,8 +255,8 @@ class ElectrodeTransactionClient:
             self._matched_time = None
 
     def reset_sequence(self, sequence: int = 1) -> None:
-        if sequence < 1:
-            raise ValueError("sequence must be positive")
+        if type(sequence) is not int or not 1 <= sequence <= 0xFFFFFFFF:
+            raise ValueError("sequence must be a positive uint32")
         with self._transaction_lock:
             self._next_sequence = sequence
             self._clear_messages()
@@ -235,7 +265,7 @@ class ElectrodeTransactionClient:
     def _is_sequence_stage(line: str, sequence: int, stages: set[str]) -> bool:
         parts = line.split(":")
         return (
-            len(parts) >= 3
+            len(parts) == 3
             and parts[0] == "ACK"
             and parts[1] == str(sequence)
             and parts[2] in stages
@@ -244,7 +274,7 @@ class ElectrodeTransactionClient:
     def _normalize_changes(self, changes: Mapping[int, int | bool]) -> dict[int, int]:
         normalized: dict[int, int] = {}
         for electrode_id, state in changes.items():
-            if not 1 <= electrode_id <= self.electrode_count:
+            if isinstance(electrode_id, bool) or not isinstance(electrode_id, Integral) or not 1 <= electrode_id <= self.electrode_count:
                 raise ValueError(f"electrode id must be in 1..{self.electrode_count}")
             if state not in (0, 1, False, True):
                 raise ValueError("electrode state must be 0 or 1")

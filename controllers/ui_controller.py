@@ -750,9 +750,7 @@ class UiControllerMixin:
         if self.camera_running:
             self.stop_camera()
         if self.is_connected and self.is_simulation_mode():
-            if self.ser:
-                self.ser.close()
-            self._set_connection_state(False)
+            self._disconnect_backplane()
             self.log("已切换到仿真模式，串口连接已关闭")
         # Detection results from the previous source must not cross modes.
         self.latest_detections = []
