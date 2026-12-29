@@ -77,6 +77,7 @@ class P1Link:
         self._closing = False
         self._ready = False
         self._paired = False
+        self._off_pending = False
         self._closed = False
         self._released = False
         self._partial = bytearray()
@@ -150,6 +151,8 @@ class P1Link:
         self._write(line, end)
         while time.monotonic() < end:
             reply = self._readline()
+            if time.monotonic() >= end:
+                break
             if reply:
                 return reply
         raise P1Error("未收到 P1 背板监测固件的有效应答")
@@ -191,6 +194,8 @@ class P1Link:
                     return False
                 if self.reader is None or not self.reader.is_alive():
                     return False
+                if line == "ALL_OFF":
+                    self._off_pending = True
                 self._write(line, deadline)
             return True
         except Exception as exc:
@@ -214,9 +219,19 @@ class P1Link:
                 line = self._readline()
                 if self._stop.is_set():
                     return
+                if pending is not None and not self._closing and time.monotonic() >= pending:
+                    self._fail("背板心跳超时")
+                    pending = None
                 if not line:
                     continue
-                if line.startswith("BP:"):
+                if line == "ACK:ALL_OFF":
+                    with self._lock:
+                        expected, self._off_pending = self._off_pending, False
+                    if expected:
+                        self.client.feed_line(line)
+                    else:
+                        self._fail("收到未请求的阵列清空回执，需重新连接")
+                elif line.startswith("BP:"):
                     if pending is None:
                         self._fail("非预期背板状态回执")
                         continue

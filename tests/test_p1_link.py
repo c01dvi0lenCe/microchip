@@ -204,6 +204,48 @@ class P1LinkTests(unittest.TestCase):
         self.assertTrue(self.fault.wait(.1))
         self.assertFalse(self.port.is_open)
 
+    def test_late_heartbeat_does_not_renew_session_during_a_slow_read(self):
+        self.link._ttl = .025
+        original = self.port.readline
+
+        def stalled(size):
+            data = original(size)
+            if data.startswith(b"BP:P1M1") and any(s.startswith("BP:KEEP:") for s in self.port.sent):
+                time.sleep(.045)
+            return data
+
+        self.port.readline = stalled
+        self.link.connect(self.client)
+        self.assertTrue(self.fault.wait(.4))
+        self.assertFalse(self.link.ready)
+        self.assertIn("超时", self.link.error)
+
+    def test_unrequested_clear_ack_invalidates_the_last_confirmed_frame(self):
+        self.link.connect(self.client)
+        self.assertTrue(self.client.apply_changes({41: 1}).applied)
+        self.port.reply("ACK:ALL_OFF")
+        self.assertTrue(self.fault.wait(.3))
+        self.assertFalse(self.link.ready)
+        self.assertFalse(self.client.apply_changes({42: 1}).applied)
+        self.assertTrue(self.link.close())
+
+    def test_stray_idle_acks_do_not_accumulate_between_transactions(self):
+        self.link.connect(self.client)
+        for _ in range(100):
+            self.client.feed_line("ACK:98:QUEUED")
+        self.assertLess(len(self.client._messages), 2)
+
+    def test_late_hello_cannot_begin_a_session(self):
+        self.link._handshake_timeout = .015
+        original = self.port.readline
+        def slow_hello(size):
+            time.sleep(.03)
+            return original(size)
+        self.port.readline = slow_hello
+        with self.assertRaises(P1Error):
+            self.link.connect(self.client)
+        self.assertEqual(len(self.port.sent), 1)
+
     def test_status_and_exact_stage(self):
         self.assertFalse(ElectrodeTransactionClient._is_sequence_stage("ACK:2:BEGIN:bad", 2, {"BEGIN"}))
         self.assertFalse(P1Status.parse("BP:P1M1:ABCDEF01:" + GOOD.replace("OVP=1", "OVP=0"),

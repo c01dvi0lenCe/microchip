@@ -35,6 +35,13 @@ class P1OperatorTests(unittest.TestCase):
         if self.app:
             self.app.on_close()
         self.app = self.root = None
+
+    def test_paired_build_remains_visible_even_without_a_port(self):
+        self.assertIn("P1M1", self.root.title())
+        self.assertIn("高压请求锁定", self.app.connection_badge.cget("text"))
+        self.app.toggle_connection()
+        self.assertIn("P1M1", self.app.connection_badge.cget("text"))
+        self.assertIn("背板", self.app.title_label.cget("text"))
         gc.collect()
 
     def test_acknowledged_frame_and_explicit_disconnect_are_auditable(self):

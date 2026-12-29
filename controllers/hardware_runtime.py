@@ -24,7 +24,8 @@ from dmf.recording import clock_stamp
 class HardwareRuntimeMixin:
     def _update_mode_ui(self):
         if self._operator_only:
-            self.root.title('数字微流控上位机 · 真实实验操控')
+            self.root.title('数字微流控上位机 · P1M1 电源背板版 · 阵列控制与状态监测')
+            self.title_label.config(text="数字微流控视觉平台  ·  P1M1 电源背板版")
             self.port_combobox.config(state='readonly')
             self.btn_refresh.config(state='normal');self.btn_connect.config(state='normal')
             self._set_connection_state(self.is_connected,self.port_combobox.get())
@@ -76,11 +77,11 @@ class HardwareRuntimeMixin:
         elif connected:
             self.btn_connect.config(text="关闭串口", bg=self.colors["success"], activebackground=self.colors["success_hover"])
             status = getattr(self.ser, 'status', None)
-            label = f"P1  {port_name}   {status.display()}" if status else f"已连接 {port_name}"
+            label = f"P1M1  {port_name}   {status.display()}" if status else f"已连接 {port_name}"
             self.connection_badge.config(text="● " + label, fg="#23695F")
         else:
             self.btn_connect.config(text="打开串口", bg=self.colors["accent"], activebackground=self.colors["accent_hover"])
-            self.connection_badge.config(text="● 未连接", fg="#A33F3F")
+            self.connection_badge.config(text="● P1M1 背板未连接", fg="#A33F3F")
 
     def _set_active_count(self, count):
         self.active_channels = count

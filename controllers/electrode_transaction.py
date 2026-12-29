@@ -107,6 +107,10 @@ class ElectrodeTransactionClient:
         stamp = clock_stamp()
         self._emit('received', stamp=stamp, line=line)
         with self._condition:
+            # A new transaction always starts with an empty queue. Unsolicited
+            # replies arriving while idle are journalled but cannot be matched.
+            if not self._transaction_lock.locked():
+                return True
             self._messages.append(line)
             self._message_times.append(stamp)
             self._condition.notify_all()
