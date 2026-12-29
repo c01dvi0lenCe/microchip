@@ -7,7 +7,9 @@ except ImportError:
     load_plot_source=None
 
 
-ROOT=Path('D:/Learn/ZJU/第二章 单液滴视觉闭环/仿真结果/2026-10-24_chapter2_sim_v2_E0-E3_v1')
+from tests.research_fixtures import research_file
+
+ROOT=research_file('仿真结果/2026-10-24_chapter2_sim_v2_E0-E3_v1')
 
 
 class ProcessFigureRevisionTests(unittest.TestCase):

@@ -9,7 +9,9 @@ try:
 except ImportError:
     build_bundle=tick_index=audit_bundle=None
 
-TRIAL=Path('D:/Learn/ZJU/第二章 单液滴视觉闭环/仿真结果/2026-10-24_chapter2_sim_v2_E0-E3_v1/development_smoke_r2/trials/end_to_end__normal__262000__F')
+from tests.research_fixtures import research_file
+
+TRIAL=research_file('仿真结果/2026-10-24_chapter2_sim_v2_E0-E3_v1/development_smoke_r2/trials/end_to_end__normal__262000__F')
 try:
     from dmf.chapter2_replay.export import render_snapshot,load_verified_bundle
 except ImportError:

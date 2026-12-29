@@ -10,9 +10,10 @@ import unittest
 import cv2
 import numpy as np
 
-BASE=Path('D:/Learn/ZJU/第二章 单液滴视觉闭环')
-MAP=BASE/'电极数字地图/2026-10-21_FBC6-3_真实轮廓_编号确认_v1/electrode_design_map.json'
-MASK=BASE/'真实分割研究/2026-10-21_Pilot分割基线_v2_同轮采集确认/reviewed_snapshot/masks/sample_0002.png'
+from tests.research_fixtures import research_file
+
+MAP=research_file('电极数字地图/2026-10-21_FBC6-3_真实轮廓_编号确认_v1/electrode_design_map.json')
+MASK=research_file('真实分割研究/2026-10-21_Pilot分割基线_v2_同轮采集确认/reviewed_snapshot/masks/sample_0002.png')
 
 
 class SingleStepMechanismTests(unittest.TestCase):

@@ -8,7 +8,9 @@ except ImportError:
     core = None
 
 
-TRIAL = Path('D:/Learn/ZJU/第二章 单液滴视觉闭环/仿真结果/2026-10-24_chapter2_sim_v2_E0-E3_v1/development_smoke_r2/trials/end_to_end__normal__262000__F')
+from tests.research_fixtures import research_file
+
+TRIAL = research_file('仿真结果/2026-10-24_chapter2_sim_v2_E0-E3_v1/development_smoke_r2/trials/end_to_end__normal__262000__F')
 
 
 class S1CoreFigureTests(unittest.TestCase):

@@ -5,7 +5,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-MAP = Path('D:/Learn/ZJU/第二章 单液滴视觉闭环/电极数字地图/2026-10-21_FBC6-3_真实轮廓_编号确认_v1/electrode_design_map.json')
+from tests.research_fixtures import research_file
+
+MAP = research_file('电极数字地图/2026-10-21_FBC6-3_真实轮廓_编号确认_v1/electrode_design_map.json')
 
 
 class GeometrySimulationTests(unittest.TestCase):
