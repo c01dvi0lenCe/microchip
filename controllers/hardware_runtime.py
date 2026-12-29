@@ -5,7 +5,7 @@ from __future__ import annotations
 import queue
 
 from .electrode_transaction import ElectrodeTransactionClient
-from .p1_journal import P1Journal
+from dmf.p1_journal import P1Journal
 from .p1_link import BAUD, P1Link
 from .common import (
     HardwareProtocol,
@@ -125,7 +125,7 @@ class HardwareRuntimeMixin:
         events = self._p1_events = queue.SimpleQueue()
         journal = link = None
         try:
-            journal = P1Journal(getattr(self, "backplane_log_root", None))
+            journal = P1Journal.operator(getattr(self, "backplane_log_root", None))
             stream = self.electrode_event_stream
 
             def record(event):

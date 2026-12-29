@@ -54,6 +54,9 @@ class P1OperatorTests(unittest.TestCase):
         self.assertEqual(rows[0]["faults"], "0")
         self.assertNotIn("voltage", rows[0])
         self.assertIn("applied", [row["event"] for row in rows])
+        self.assertEqual([row["confirmed_count"] for row in rows if row["event"] == "applied"], ["1"])
+        self.assertEqual({row["session"] for row in rows}, {rows[0]["session"]})
+        self.assertEqual({row["profile"] for row in rows}, {"P1M1"})
         self.assertEqual(rows[-1]["released"], "1")
         self.assertTrue(all(row["host_utc_ns"] for row in rows))
 

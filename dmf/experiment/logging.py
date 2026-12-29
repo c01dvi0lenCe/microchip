@@ -7,7 +7,7 @@ import shutil
 import yaml
 from dmf.vision.image_io import write_image
 from .overlay import render_overlay
-from dmf.recording import AsyncCsvLog, EVENT_FIELDS, event_row
+from dmf.p1_journal import P1Journal
 
 FRAME_COLUMNS=('experiment_id','frame_id','timestamp','timestamp_source','source_electrode','target_electrode',
     'centroid_x','centroid_y','droplet_area','eta_source','eta_target','distance_to_target','velocity',
@@ -55,12 +55,14 @@ class ExperimentLogger:
                 handle=(self.root/(name+'.csv')).open('x',encoding='utf-8',newline='');self.handles.append(handle)
                 writer=csv.DictWriter(handle,fieldnames=columns);writer.writeheader();self.writers[name]=writer
             (self.root/'config_snapshot.yaml').write_text(yaml.safe_dump(config,allow_unicode=True,sort_keys=False),encoding='utf8')
-            self.electrode_log=AsyncCsvLog({'events':(self.root/'electrode_events.csv',EVENT_FIELDS)})
+            self.electrode_log = P1Journal(self.root / 'electrode_events.csv')
             shutil.copy2(config['electrode_map'],self.root/'electrode_map_snapshot.yaml')
             (self.root/'log_schema.json').write_text(json.dumps({
                 'schema_version':2,'position_unit':'mm','software_duration_unit':'ms',
                 'frame_timestamp':'source-relative for offline; host monotonic seconds for live',
                 'host_duration_clock':'host_perf_counter','applied':'ACK software receive only',
+                'p1_session':'Matched P1M1 session tag for digital status and transactions',
+                'confirmed_count':'ACK of full known snapshot only. Blank means no count on this event.',
                 'exposure_causality':'unknown unless explicit same-domain exposure mapping is supplied',
                 'pipeline_ms_scope':'ingest through command return, excludes image writes',
                 'simulation_ack':'offline/dry_run acceptance is not a real APPLIED ACK'},indent=2),encoding='utf8')
@@ -84,7 +86,7 @@ class ExperimentLogger:
             self.electrode_log.close()
 
     def transaction_event(self,event):
-        self.electrode_log.append('events',event_row(event))
+        self.electrode_log.append(event)
 
     def images(self,packet,result,electrode_map,source,target,state,action,recording):
         images={}
