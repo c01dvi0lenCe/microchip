@@ -101,6 +101,9 @@ def run_experiment(config_path,mode=None,*,source_factory=None,segmenter_factory
         actuator=(actuator_factory or AMActuator)(mode,hwconfig)
         if mode=='experiment':command_log(time.monotonic(),'Startup release',CommandResult('ALL_OFF',True,True,changes={}))
         for packet in source:
+            fault = getattr(actuator, "transport_error", "")
+            if isinstance(fault, str) and fault:
+                raise RuntimeError(fault)
             started=time.perf_counter();ingest_ns=time.monotonic_ns();ingest_perf_ns=time.perf_counter_ns();t=packet.timestamp_s
             if first_time is None:
                 first_time=t if math.isfinite(t) else None;last_valid=t;step_open=True
@@ -288,6 +291,12 @@ def run_experiment(config_path,mode=None,*,source_factory=None,segmenter_factory
                 release_confirmed=release.accepted
                 if not release.accepted:status='error';reason=reason+'; '+release.error
             except Exception as exc:status='error';reason=reason+'; shutdown: '+str(exc)
+            # A successful cleanup must not rescind a late transport fault.
+            fault = getattr(actuator, "transport_error", "")
+            if isinstance(fault, str) and fault:
+                status = "error"
+                if fault not in reason:
+                    reason += "; " + fault
         if source is not None:
             try:source.close()
             except Exception as exc:status='error';reason=reason+'; source close: '+str(exc)

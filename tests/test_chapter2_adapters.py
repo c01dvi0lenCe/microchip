@@ -15,6 +15,19 @@ from dmf.vision.contracts import FramePacket
 
 
 class AdapterTests(unittest.TestCase):
+    def test_lost_session_during_visual_hold_or_completion_is_a_terminal_error(self):
+        transport = Mock(error="ERR:BP_FAULT")
+        a = AMActuator("experiment", {"enable_am_output": True}, lambda _: transport)
+        for decision in (Decision("Hold"), Decision("Complete"), Decision("Update", 7)):
+            result = a.execute(decision)
+            self.assertFalse(result.accepted)
+            self.assertEqual(result.error, "ERR:BP_FAULT")
+            self.assertFalse(result.sent)
+        transport.apply.assert_not_called()
+        shut = a.close()
+        self.assertTrue(shut.accepted)
+        self.assertEqual(a.transport_error, "ERR:BP_FAULT")
+
     def test_offline_and_dry_run_never_construct_transport(self):
         for mode in ('offline','dry_run'):
             factory=Mock(side_effect=AssertionError('hardware must not be opened'))

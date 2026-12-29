@@ -47,6 +47,27 @@ def make_inputs(root,points,**overrides):
 
 
 class RunnerTests(unittest.TestCase):
+    def test_fault_reported_between_last_arrival_and_release_survives_confirmed_clear(self):
+        from dmf.experiment.actuator import AMActuator
+
+        class ClosingFault(AMActuator):
+            @property
+            def transport_error(self):
+                return getattr(self, "_fault", "")
+
+            def close(self):
+                self._fault = "ERR:BP_FAULT"
+                return super().close()
+
+        with tempfile.TemporaryDirectory() as td:
+            points = [(190, 190, 6, 6)] * 3 + [(210, 190, 6, 6)] * 4
+            config = make_inputs(Path(td), points)
+            report = run_experiment(config, actuator_factory=ClosingFault)
+            self.assertTrue(report["release_confirmed"])
+            self.assertEqual(report["status"], "error")
+            self.assertIn("ERR:BP_FAULT", report["reason"])
+            self.assertEqual(report["arrival_events_consumed"], 1)
+
     def test_offline_video_features_actions_and_logs(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)
