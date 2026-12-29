@@ -14,6 +14,15 @@ from .registration_audit import validate_final_binding, homogeneous
 from .whole_chip_geometry import plan_tiles
 
 
+SINGLE_TASK_PERIOD_S = .001  # eligible on each new source frame, never re-infer a duplicate
+
+
+def contains_roi(outer, inner):
+    x,y,w,h=outer
+    a,b,c,d=inner
+    return c>0 and d>0 and x<=a and y<=b and a+c<=x+w and b+d<=y+h
+
+
 @dataclass(frozen=True)
 class TaskRegion:
     region_id: str
@@ -69,6 +78,21 @@ class TaskBinding:
     image_size: tuple
     acquisition_id: str
     manifest_sha256: str
+
+    def chip_roi(self,packet):
+        """Extent of all mapped electrodes (not the physical substrate edge)."""
+        h,w=packet.image_bgr.shape[:2]
+        if self.image_size!=(w,h) or self.acquisition_id!=packet.video_id:
+            raise ValueError('配准不属于当前采集域')
+        if set(self.polygons_px)!=set(range(1,421)):
+            raise ValueError('整片定位需要全部420个电极')
+        points=np.concatenate([np.asarray(p,float) for p in self.polygons_px.values()])
+        if not np.isfinite(points).all():raise ValueError('电极投影无效')
+        x,y=map(int,np.floor(points.min(axis=0)))
+        right,bottom=map(int,np.ceil(points.max(axis=0)))
+        roi=(x,y,right-x+1,bottom-y+1)
+        if not contains_roi((0,0,w,h),roi):raise ValueError('外侧电极不在视野内，请调整装夹后重新配准')
+        return roi
 
     @classmethod
     def load(cls,design_path,manifest_path,reference_path,current_conditions):

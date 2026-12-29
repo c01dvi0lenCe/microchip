@@ -611,13 +611,15 @@ class CanvasControllerMixin:
             return left - cell_size, bottom, left, bottom + cell_size
         return right, bottom, right + cell_size, bottom + cell_size
 
-    def _draw_manual_electrode_ids(self):
+    def _draw_manual_electrode_ids(self, marked=()):
         for eid in sorted(self.buttons):
             try:
                 cell = cell_from_electrode_id(eid, self.cols, self.rows)
             except ValueError:
                 continue
-            if is_reservoir_cell(cell):
+            if eid in marked and self.buttons[eid]["state"] != 1:
+                fill = self.colors["text"]
+            elif is_reservoir_cell(cell):
                 fill = "white"
             else:
                 fill = "white" if self.buttons[eid]["state"] == 1 else self.colors["muted"]
@@ -637,10 +639,14 @@ class CanvasControllerMixin:
 
         if self._operator_only:
             if manual:
-                if self.open_loop_input_var.get()=='任务选点':self._operator_pick_cell(cell)
-                else:self.manual_toggle_electrode(cell,additive=additive_pressed)
+                if not hasattr(self,'pair_controls') or not self.pair_controls.select_cell(electrode_id(*cell)):
+                    self.manual_toggle_electrode(cell,additive=additive_pressed)
                 self._update_cell_status(cell);self._draw_matrix_canvas()
-            else:self.log('视觉任务尚未验收；开环任务请在手动电极页设置')
+            elif self.planning_manual_var.get():
+                if self._idle_switch_blocked():self._select_idle_switch();return
+                self.manual_toggle_electrode(cell,additive=True)
+            elif self._layout_editor_selected():self.layout_desk.click(cell)
+            else:self._operator_pick_cell(cell)
             return
 
         if manual:

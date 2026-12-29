@@ -129,7 +129,7 @@ class STM32MatrixController(
 
         self.mode_var = tk.StringVar(value="实物" if self._operator_only else "仿真")
         self._init_timed_mixing()
-        self._init_single_electrode_cycle()
+        if not self._operator_only:self._init_single_electrode_cycle()
         self._init_open_loop()
         self._init_realtime_vision()
         self.operation_var = tk.StringVar(value=self.OP_MOVE)

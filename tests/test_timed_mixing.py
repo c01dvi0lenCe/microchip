@@ -12,14 +12,14 @@ class TimedMixingTests(unittest.TestCase):
 
     def test_exact_visual_reminders_without_row_wrap(self):
         m=self.module()
-        self.assertEqual(m.TESTED_FAULT_IDS,{90,337,393,399,400})
-        self.assertEqual(m.reminder_ids(),{70,89,90,91,110,317,336,337,338,357,373,392,393,394,399,400})
+        self.assertEqual(m.TESTED_FAULT_IDS,{91,337,393,399,400,405})
+        self.assertEqual(m.reminder_ids(),{71,90,91,92,111,317,336,337,338,357,373,392,393,394,399,400,405})
 
     def test_stuck_on_and_stuck_off_have_different_neighbor_rules(self):
         m=self.module()
-        self.assertEqual(getattr(m,'STUCK_ON_IDS',None),{90,337,393})
-        self.assertEqual(getattr(m,'STUCK_OFF_IDS',None),{399,400})
-        self.assertFalse(m.reminder_ids() & {379,380,398})
+        self.assertEqual(getattr(m,'STUCK_ON_IDS',None),{91,337,393})
+        self.assertEqual(getattr(m,'STUCK_OFF_IDS',None),{399,400,405})
+        self.assertFalse(m.reminder_ids() & {379,380,398,140,406})
 
     def test_square_route_two_cycles(self):
         self.assertEqual(self.module().build_square_route(190,2),(190,191,211,210,190,191,211,210,190))

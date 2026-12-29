@@ -298,6 +298,13 @@ class PersistenceControllerMixin:
         return True
 
     def on_undo_shortcut(self, _event=None):
+        if self._operator_only:
+            from .operator_profile import ROUTE_TASKS
+            if self.main_notebook.index('current')!=1 or self._planning_task!=ROUTE_TASKS[0]:return
+            widget=getattr(_event,'widget',None)
+            if widget and widget.winfo_class() in ('Entry','TEntry','Spinbox','TSpinbox','Text','TCombobox'):return
+            self._undo_route_layout()
+            return 'break'
         self.undo_last_setting()
         return "break"
 

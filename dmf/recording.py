@@ -11,14 +11,14 @@ import time
 
 from dmf.capture_continuity import CAPTURE_FIELDS, GAP_FIELDS, CaptureContinuity
 
-FRAME_FIELDS = ('video_frame_index', 'sdk_frame_number', 'device_timestamp_raw',
+FRAME_FIELDS = ('video_frame_index', 'sdk_frame_number', 'capture_epoch', 'device_timestamp_raw',
     'sdk_host_timestamp_raw', 'host_receive_monotonic_ns', 'host_receive_perf_counter_ns', 'host_utc_ns',
     'host_time_utc', 'host_time_local', 'receive_relative_s',
-    'timestamp_source', 'input_completed_monotonic_ns', 'width', 'height', 'pixel_type')
+    'timestamp_source', 'input_completed_monotonic_ns', 'width', 'height', 'pixel_type','sensor_offset_x','sensor_offset_y')
 EVENT_FIELDS = ('event', 'host_monotonic_ns', 'host_perf_counter_ns', 'host_utc_ns', 'request_id', 'sequence',
     'host_time_utc', 'host_time_local',
     'attempt', 'line', 'sent', 'changes', 'error', 'state_known', 'active_ids',
-    'pending_request_ids')
+    'pending_request_ids', 'confirmed_subset')
 
 
 def clock_stamp():
@@ -108,7 +108,7 @@ class AsyncCsvLog:
 
 def event_row(event):
     row = {key: event.get(key, '') for key in EVENT_FIELDS}
-    for key in ('changes', 'active_ids', 'pending_request_ids'):
+    for key in ('changes', 'active_ids', 'pending_request_ids', 'confirmed_subset'):
         if row[key] != '':
             row[key] = json.dumps(row[key], sort_keys=True, separators=(',', ':'))
     if row['host_utc_ns'] != '':
@@ -122,6 +122,7 @@ class ElectrodeEventStream:
         self.lock = threading.Lock()
         self.known = False
         self.active = set()
+        self.confirmed_subset = {}
         self.pending = set()
         self.listeners = []
 
@@ -133,16 +134,19 @@ class ElectrodeEventStream:
                 self.pending.add(request)
             elif kind == 'applied':
                 for electrode, state in event['changes'].items():
+                    self.confirmed_subset[int(electrode)] = bool(state)
                     if state:
                         self.active.add(int(electrode))
                     else:
                         self.active.discard(int(electrode))
                 self.pending.discard(request)
             elif kind == 'all_off_confirmed':
+                self.confirmed_subset.clear()
                 self.active.clear()
                 self.pending.discard(request)
                 self.known = True
             elif kind in ('transaction_failed', 'all_off_failed', 'state_unknown'):
+                self.confirmed_subset.clear()
                 self.pending.discard(request)
                 self.known = False
             for listener in self.listeners:
@@ -152,6 +156,7 @@ class ElectrodeEventStream:
         with self.lock:
             listener(dict(event='initial_state', **clock_stamp(), state_known=self.known,
                 active_ids=sorted(self.active) if self.known else [],
+                confirmed_subset=dict(self.confirmed_subset) if not self.known else {},
                 pending_request_ids=sorted(self.pending)))
             self.listeners.append(listener)
 
@@ -210,11 +215,12 @@ def align_electrodes(paths):
 
 
 class RecordingJournal:
-    def __init__(self, video, nominal_fps, stream=None):
+    def __init__(self, video, nominal_fps, stream=None, camera_settings=None):
         self.video = Path(video)
         self.paths = sidecar_paths(video)
         self.nominal_fps = nominal_fps
         self.stream = stream
+        self.camera_settings = dict(camera_settings or {})
         self.log = AsyncCsvLog({
             'frames': (self.paths['timestamps'], FRAME_FIELDS),
             'capture': (self.paths['capture'], CAPTURE_FIELDS),
@@ -242,6 +248,7 @@ class RecordingJournal:
         duration = (self.last_ns - self.first_ns) / 1e9 if self.frame_count > 1 else 0
         payload = dict(schema_version=2, video=str(self.video), status=status, error=error,
             continuity=self.continuity.summary(status == 'complete'),
+            camera_settings=self.camera_settings,
             recorded_frames=self.frame_count, written_timestamp_rows=self.log.counts['frames'],
             encoded_frame_count=encoded_count, nominal_playback_fps=self.nominal_fps,
             host_receive_duration_s=duration,

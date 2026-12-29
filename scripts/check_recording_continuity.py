@@ -110,13 +110,16 @@ def decode_avi(path):
             raise ValueError('cannot open AVI')
         reported = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
         fps = capture.get(cv2.CAP_PROP_FPS)
-        decoded = 0
+        decoded = 0;size=None
         while True:
             ok, frame = capture.read()
             if not ok or frame is None or frame.size == 0:
                 break
+            actual=(frame.shape[1],frame.shape[0])
+            if size is not None and actual!=size:raise ValueError('AVI frame size changed')
+            size=actual
             decoded += 1
-        return dict(header_frames=reported, decoded_frames=decoded,
+        return dict(header_frames=reported, decoded_frames=decoded,decoded_size=size,
                     header_playback_fps=fps if math.isfinite(fps) else None)
     finally:
         capture.release()
@@ -205,6 +208,14 @@ def inspect_recording(video, *, min_seconds=30.0):
         saved = frames(video.with_suffix('.timestamps.csv'), 'video_frame_index')
         stats, _ = stream_stats(saved)
         result['saved'] = stats
+        settings=manifest.get('camera_settings',{})
+        if settings.get('requested_fps') is not None:
+            fps=float(settings['requested_fps'])
+            if not all(v is not None and math.isclose(v,fps,rel_tol=.05) for v in
+                       (stats['actual_fps'],settings.get('ResultingFrameRate'),avi['header_playback_fps'])):
+                failures.append('measured capture rate, SDK readback or AVI rate outside requested FPS +/-5%')
+            if tuple(avi.get('decoded_size') or ())!=(settings.get('Width'),settings.get('Height')):
+                failures.append('decoded resolution differs from SDK acquisition dimensions')
         compare_clock_summary(manifest, stats, issues, 'host_receive_duration_s', 'host_receive_fps')
         counts = {k: manifest.get(k) for k in ('recorded_frames', 'written_timestamp_rows', 'encoded_frame_count')}
         counts.update(timestamp_rows=len(saved), avi_header=avi['header_frames'], decoded=avi['decoded_frames'])

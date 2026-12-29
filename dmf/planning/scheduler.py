@@ -25,6 +25,7 @@ def schedule_multi_paths(
     merge_cells: Iterable[Cell] = (),
     merge_regions: Optional[Mapping[Cell, int]] = None,
     allow_settled_goal_adjacency: bool = False,
+    *, hold_start_during_delay: bool = False,
 ) -> list[list[Optional[Cell]]]:
     scheduled_paths: list[list[Optional[Cell]]] = [list(path) for path in existing_paths]
     new_schedules: list[list[Optional[Cell]]] = []
@@ -39,6 +40,7 @@ def schedule_multi_paths(
             min_start_delay,
             region_map,
             allow_settled_goal_adjacency=allow_settled_goal_adjacency,
+            hold_start_during_delay=hold_start_during_delay,
         )
         if not scheduled:
             return []

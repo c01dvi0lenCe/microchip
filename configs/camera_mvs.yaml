@@ -6,6 +6,11 @@ source:
   factory: dmf.experiment.mvs_camera:open_camera
   frame_timeout_s: 0.5
   startup_timeout_s: 10.0
+  capture_stall_timeout_s: 5.0
   parameters:
     serial_number: ''
     sdk_python_path: ''
+    continuous_acquisition: true  # Restored on close; exposure/gain stay unchanged.
+    acquisition_fps: 8.0
+    required_size: [5472, 3648]
+    recording_backend: parallel_mjpeg

@@ -40,6 +40,7 @@ class SingleElectrodeCycleMixin:
         return self.start_single_electrode_cycle()
 
     def start_single_electrode_cycle(self):
+        if self._operator_only:return False
         if (self._timed_mix_owned or self._timed_mix_worker is not None
                 or self._experiment_active or self.auto_running or self.planning_jobs.is_active
                 or self.hardware_auto_owned or self.hardware_state_uncertain

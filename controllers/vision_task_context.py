@@ -15,6 +15,8 @@ def regions_from_open_loop(plan,sequence,binding,packet,*,epoch,margin_px=64):
     for group,route in plan.routes.items():
         target_index=min(index,len(route)-1)
         source_index=max(0,target_index-1) if index<len(route) else target_index
+        if route[source_index] is None or route[target_index] is None:
+            continue
         identity='task_'+hashlib.sha256(group.encode('utf8')).hexdigest()[:12]
         result.append(binding.region(identity,route[source_index],route[target_index],epoch=epoch,
             frame_shape=packet.image_bgr.shape,acquisition_id=packet.video_id,margin_px=margin_px))

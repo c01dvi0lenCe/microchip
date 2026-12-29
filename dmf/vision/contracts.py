@@ -47,11 +47,15 @@ class FrameTiming:
     sdk_host_timestamp_raw: int | None = None
     receive_utc_ns: int | None = None
     relative_anchor_perf_counter_ns: int | None = None
+    capture_epoch: int = 0
+    sensor_offset_x: int | None = None
+    sensor_offset_y: int | None = None
+    recording_path: str | None = None
 
     def __post_init__(self):
         for name in ('capture_frame_id','receive_monotonic_ns','receive_perf_counter_ns',
                      'device_ticks_raw','exposure_start_ns','task_epoch','queue_overwrites',
-                     'sdk_host_timestamp_raw','receive_utc_ns','relative_anchor_perf_counter_ns'):
+                     'sdk_host_timestamp_raw','receive_utc_ns','relative_anchor_perf_counter_ns','capture_epoch'):
             value=getattr(self,name)
             if value is not None and (type(value) is not int or value<0):
                 raise ValueError(f'{name} must be a nonnegative integer or None')
@@ -69,6 +73,10 @@ class FramePacket:
     @property
     def capture_identity(self) -> int:
         return self.timing.capture_frame_id if self.timing and self.timing.capture_frame_id is not None else self.frame_id
+
+    @property
+    def capture_key(self) -> tuple[int, int]:
+        return (self.timing.capture_epoch if self.timing else 0, self.capture_identity)
 
     @property
     def timestamp_clock_domain(self) -> str:

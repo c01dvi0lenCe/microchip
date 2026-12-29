@@ -82,6 +82,10 @@ class MvsCameraFrameTests(unittest.TestCase):
                 return 0
             def MV_CC_ClearImageBuffer(self):
                 return 0
+            def MV_CC_StopGrabbing(self):
+                return 0
+            def MV_CC_StartGrabbing(self):
+                return 0
             def MV_CC_SetGrabStrategy(self, strategy):
                 return 0
             def MV_CC_GetImageBuffer(self, frame, timeout):
@@ -93,6 +97,7 @@ class MvsCameraFrameTests(unittest.TestCase):
 
         camera = MvsCamera.__new__(MvsCamera)
         camera.camera = Camera()
+        camera.started = True
         camera.headers = SimpleNamespace(
             MV_FRAME_OUT=SimpleNamespace,
             MV_GrabStrategy_LatestImagesOnly=1, MV_GrabStrategy_OneByOne=0,
@@ -127,10 +132,12 @@ class MvsCameraFrameTests(unittest.TestCase):
         from dmf.recording import sidecar_paths
         camera=MvsCamera.__new__(MvsCamera)
         camera.recording=False
+        camera.started=True
         camera.headers=SimpleNamespace(MV_CC_RECORD_PARAM=SimpleNamespace,
             MvGvspPixelType=c_int,MV_FormatType_AVI=1,MV_FRAME_OUT=SimpleNamespace,
             MV_GrabStrategy_LatestImagesOnly=1,MV_GrabStrategy_OneByOne=0)
         camera.camera=SimpleNamespace(MV_CC_StartRecord=lambda record:0,MV_CC_StopRecord=lambda:0,
+            MV_CC_StopGrabbing=lambda:0,MV_CC_StartGrabbing=lambda:0,
             MV_CC_SetGrabStrategy=lambda s:0,
             MV_CC_ClearImageBuffer=lambda:0,MV_CC_GetImageBuffer=lambda f,t:time.sleep(.005) or 0x80000007)
         with tempfile.TemporaryDirectory() as folder:

@@ -8,7 +8,7 @@ from .image_io import write_image
 
 
 REGION_FIELDS=('sequence','region_id','epoch','kind','source_electrode','target_electrode','binding_sha256',
-    'video_id','frame_id','capture_identity','source_timestamp_s','clock_domain','timing_json',
+    'video_id','frame_id','capture_identity','capture_epoch','host_receive_perf_counter_ns','source_timestamp_s','clock_domain','timing_json',
     'roi','source_shape','tile_count','backend','batch_size','submitted_perf_ns','started_perf_ns',
     'completed_perf_ns','processing_ms','pipeline_ms','source_age_ms','data_valid','reason',
     'identity_verified','control_eligible','needs_relocalization','quality_diagnostic','components',
@@ -19,6 +19,8 @@ class RegionJournal:
     def __init__(self,output,save_masks=True):
         self.output=Path(output);self.save_masks=save_masks
         self.csv=AsyncCsvLog({'regions':(self.output/'regions.csv',REGION_FIELDS),
+            'returns':(self.output/'returns.csv',('region_id','capture_epoch','sdk_frame_number',
+                'host_receive_perf_counter_ns','return_perf_ns','return_age_ms','fresh','window_ready')),
             'events':(self.output/'events.csv',('event','host_perf_counter_ns','region_id','capture_identity','detail'))})
         self.images=queue.Queue(maxsize=64);self.image_error=''
         self.writer=threading.Thread(target=self._write,name='region-mask-writer',daemon=True)

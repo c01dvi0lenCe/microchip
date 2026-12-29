@@ -22,7 +22,9 @@ class SingleElectrodeCycleTests(unittest.TestCase):
         self.serial_guard.start()
         self.root = tk.Tk()
         self.root.withdraw()
-        self.app = STM32MatrixController(self.root, operator_only=True)
+        # The historical test control exists only on the compatibility profile.
+        self.app = STM32MatrixController(self.root)
+        self.app.mode_var.set('实物')
         self.root.update_idletasks()
         self.temp = tempfile.TemporaryDirectory()
         self.app.single_cycle_output_root = Path(self.temp.name)

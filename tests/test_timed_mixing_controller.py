@@ -24,7 +24,7 @@ class TimedMixingControllerTests(unittest.TestCase):
 
     def test_red_reminders_do_not_become_routing_faults(self):
         self.feature()
-        self.assertEqual(len(self.app.hardware_reminder_ids),16)
+        self.assertEqual(len(self.app.hardware_reminder_ids),17)
         self.assertEqual(self.app.faulty_electrodes,set())
         self.assertEqual(self.app.obstacle_cells,set())
 
@@ -37,7 +37,7 @@ class TimedMixingControllerTests(unittest.TestCase):
 
     def test_hover_distinguishes_fault_polarity_and_neighbor_only(self):
         from dmf.layout import cell_from_electrode_id
-        for eid,word in ((90,'持续导通'),(399,'无法导通'),(70,'邻接提醒')):
+        for eid,word in ((91,'持续导通'),(399,'无法导通'),(90,'邻接提醒')):
             self.app._update_cell_status(cell_from_electrode_id(eid))
             self.assertIn(word,self.app.cell_status_labels[0].cget('text'))
         self.app._update_cell_status(cell_from_electrode_id(380))

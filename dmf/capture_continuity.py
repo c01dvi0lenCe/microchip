@@ -2,7 +2,7 @@
 import threading
 
 
-CAPTURE_FIELDS = ('capture_index', 'sdk_frame_number', 'device_timestamp_raw',
+CAPTURE_FIELDS = ('capture_index', 'sdk_frame_number', 'capture_epoch', 'device_timestamp_raw',
                   'sdk_host_timestamp_raw', 'host_receive_perf_counter_ns')
 GAP_FIELDS = ('scope', 'kind', 'sdk_frame_number', 'previous_sdk_frame_number',
               'missing_first', 'missing_last', 'missing_count', 'host_receive_perf_counter_ns')

@@ -25,6 +25,8 @@ python main.py
 
 **相机电脑第一次安装或更新：**见[代码、模型下载与无硬件自检](docs/camera-pc-quickstart.md)。已安装的电脑先核对分支，不要覆盖本地 SDK 配置。随后按[30 秒空载录像验收](docs/camera-recording-30s.md)验证实际取帧。默认`main.py`是纯实物操控界面；U-Net 只显示和记录，不自动切换电极。[完整检测部署说明](docs/whole-chip-realtime-vision.md)
 
+**日常拍摄：**开启预览即自动查找芯片和移动液滴，随后局部跟踪；无需框选、点滴或切换显示。录像可中途独立启停，完整原片不带标记。每段从“打开本次实验”查看。检测只读，不据此切换电极。见[操作和验收](docs/implementation-status.md)。
+
 - `main.py`：Tkinter 程序入口。
 - `app_controller.py`：上位机装配入口，仅保留公共类、领域常量和初始化状态。
 - `controllers/ui_controller.py`：窗口、页签和操作控件构建。

@@ -6,6 +6,7 @@ from pathlib import Path
 import uuid
 
 from dmf.recording import AsyncCsvLog, EVENT_FIELDS, clock_stamp, event_row
+from .zju_global import GlobalPlan
 
 
 class OpenLoopJournal:
@@ -28,13 +29,35 @@ class OpenLoopJournal:
                Path(__file__).with_name('open_loop_manual.py'),
                Path(__file__).with_name('open_loop_manual_controller.py'),
                Path(__file__).with_name('timed_mixing_controller.py')]
+        if isinstance(plan,GlobalPlan):
+            self.manifest['control_mode']='manual_global_open_loop' if settings.get('manual',True) else 'timed_global_open_loop'
+            plan.export_frames(self.output/({'自由布局':'layout_frames.csv','CSE':'cse_frames.csv'}.get(settings.get('pattern'),'zju_frames.csv')))
+            if settings.get('pattern'):files.append(Path(__file__).with_name('cse_simulation.py'))
+            files.append(Path(__file__).with_name('zju_global.py'))
+            files.append(Path(__file__).with_name('zju_checkpoint.py'))
+            files.append(Path(__file__).with_name('zju_refill.py'))
+            files.append(Path(__file__).with_name('zju_live_phase.py'))
+            files.extend([Path(__file__).with_name('live_letter_preview.py'),
+                          Path(__file__).resolve().parents[1]/'dmf/vision/live_array_sites.py'])
+        if settings.get('visual_execution'):
+            self.manifest.update(control_mode='vision_gated_global',vision_used_for_advancement=True,
+                completion_means='terminal_targets_optically_confirmed_not_independent_ground_truth')
+            files.extend((Path(__file__).with_name('visual_execution.py'),
+                          Path(__file__).resolve().parents[1]/'dmf/vision/phase_body_contact.py'))
         self.manifest['source_sha256']={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
-        self.log=AsyncCsvLog({'events':(self.output/'electrode_events.csv',EVENT_FIELDS),
+        logs={'events':(self.output/'electrode_events.csv',EVENT_FIELDS),
             'steps':(self.output/'steps.csv',('event','host_monotonic_ns','host_perf_counter_ns',
                 'host_utc_ns','phase','active_ids','positions','confirmed_at_monotonic_s')),
             'manual':(self.output/'manual_commands.csv',('event','host_monotonic_ns',
                 'host_perf_counter_ns','host_utc_ns','intent_id','changes','phase',
-                'sequence','reason','confirmed_at_monotonic_s'))})
+                'sequence','reason','confirmed_at_monotonic_s'))}
+        if isinstance(plan,GlobalPlan):
+            logs['vision']=(self.output/'实时位置核对.csv',('phase','phase_anchor_ns','sdk_epoch','sdk_frame',
+                'receive_perf_ns','evaluated_perf_ns','observed_positions','stable_positions','body_contact_rule','body_contact'))
+        if settings.get('visual_execution'):
+            logs['decisions']=(self.output/'视觉切拍.csv',('decision','phase','anchor_ns','domain','frame',
+                'evaluated_ns','valid_until_ns','evidence','reason'))
+        self.log=AsyncCsvLog(logs)
         self.listener=lambda event:self.log.append('events',event_row(event))
         try:
             self.stream.subscribe(self.listener)
@@ -74,3 +97,16 @@ class OpenLoopJournal:
         self.log.append('manual',dict(event=event,**clock_stamp(),intent_id=intent_id,
             changes=json.dumps(changes,sort_keys=True),phase=phase,sequence=sequence,
             reason=reason,confirmed_at_monotonic_s=at))
+
+    def visual_decision(self,decision,phase,anchor,domain,evidence,*,frame='',expires='',reason=''):
+        self.log.append('decisions',dict(decision=decision,phase=phase,anchor_ns=anchor,domain=json.dumps(domain),
+            frame=frame,evaluated_ns=clock_stamp()['host_perf_counter_ns'],valid_until_ns=expires,
+            evidence=json.dumps(evidence,ensure_ascii=False),reason=reason))
+
+    def visual_positions(self,phase,anchor,epoch,frame,ns,now,sites,stable,body=None):
+        if not self.closed:
+            from dmf.vision.phase_body_contact import RULE
+            self.log.append('vision',dict(phase=phase,phase_anchor_ns=anchor,sdk_epoch=epoch,sdk_frame=frame,
+                receive_perf_ns=ns,evaluated_perf_ns=now,observed_positions=json.dumps(sites,ensure_ascii=False),
+                stable_positions=json.dumps(stable,ensure_ascii=False),body_contact_rule=RULE,
+                body_contact=json.dumps(body or {},ensure_ascii=False,separators=(',',':'))))

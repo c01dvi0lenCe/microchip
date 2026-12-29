@@ -9,6 +9,7 @@ import tkinter as tk
 from .timed_mixing import TimedMixing, reminder_ids, STUCK_ON_IDS, STUCK_OFF_IDS
 from .open_loop_manual_controller import ManualTransaction
 from .open_loop_sequence import StartupClear
+from .zju_global import CheckpointHold, ResumeHold, DispenseCommand
 
 
 class TimedMixingControllerMixin:
@@ -95,11 +96,14 @@ class TimedMixingControllerMixin:
         return True
 
     def _timed_mix_submit(self, eid):
-        if isinstance(eid, StartupClear):
+        if self._timed_mix_kind=='pair_cycle':
+            self.pair_controls.status.set('等待配对电极关闭回执' if eid==0 else '等待同步切换回执')
+            changes=self._timed_mix.changes(eid)
+        elif isinstance(eid, StartupClear):
             changes = {i: 0 for i in eid.ids}
         else:
             old = self._active_electrode_ids()
-            targets = (self._open_loop_composed_targets(self._timed_mix.index)
+            targets = eid.active if isinstance(eid,(CheckpointHold,ResumeHold,DispenseCommand)) else (self._open_loop_composed_targets(self._timed_mix.index)
                        if self._timed_mix_kind == 'open_loop' else {eid})
             changes = {i: 0 for i in old - targets}
             changes.update({i: 1 for i in targets - old})
@@ -117,8 +121,13 @@ class TimedMixingControllerMixin:
         if self._timed_mix_kind == 'open_loop':
             self._open_loop_release_required = True
         self._timed_mix_inflight_changes = dict(changes)
+        proof_until=getattr(self._timed_mix,'visual_send_until',None)
+        if proof_until is not None:self._timed_mix.visual_send_until=None
         def work():
             try:
+                if proof_until is not None and time.perf_counter_ns()>proof_until:
+                    self._timed_mix_results.put((eid,changes,None,'vision_expired_before_send',time.monotonic()))
+                    return
                 result = self.electrode_transactions.apply_changes(changes)
                 self._timed_mix_results.put((eid, changes, result, '', time.monotonic()))
             except Exception as exc:
@@ -135,19 +144,43 @@ class TimedMixingControllerMixin:
 
     def _timed_mix_accept(self, eid, changes, at, sequence=''):
         if isinstance(eid, ManualTransaction):
+            if self._timed_mix_kind=='pair_cycle':
+                self._timed_mix.manual_applied(changes)
+                for i,on in changes.items():self.update_ui_only(i,on)
+                self.log(f'互补外手动电极已确认：{changes}')
+                return
             self._accept_open_loop_manual(eid, changes, at, sequence)
             return
         for changed, state in changes.items():
             self.update_ui_only(changed, state)
         self._timed_mix.applied(eid, at)
+        if self._timed_mix_kind=='pair_cycle':
+            seq=self._timed_mix
+            if self._open_loop_state_rejection(seq.expected):
+                self.hardware_state_uncertain=True
+                seq.stop()
+                self.log('互补停止：事务回执与预期导通集合不符')
+                return
+            if eid:
+                self.pair_controls.status.set(f'{len(seq.pairs)} 组 · 第 {(seq.count+1)//2} 周期 · '
+                    f'各组第 {eid} 格开 · {seq.hold*1000:g} ms')
+            return
         prefix = '模拟生效' if self._timed_mix_mode == '仿真' else 'APPLIED已接收'
         if isinstance(eid, StartupClear):
             self.log(f'启动清理{prefix}：已关闭路径电极{sorted(eid.ids)}，未计入路径步或停留')
             self.open_loop_status_var.set(f'启动清理{prefix}；尚未开始首步')
             return
         label = sorted(self._active_electrode_ids()) if self._timed_mix_kind == 'open_loop' else eid
+        if isinstance(eid,DispenseCommand):
+            stage='保持出口和第二格，只关第一格' if eid.restoring else '保持出口、第一格并开启第二格'
+            self.timed_mix_status_var.set(f'第 {eid.phase} 拍：{stage}命令{prefix}')
+            self.log(f'第 {eid.phase} 拍：{stage}命令{prefix}，导通集合 {label}')
+            self._open_loop_on_applied(eid,at)
+            return
         self.timed_mix_status_var.set(f'{prefix} {label} · {self._timed_mix.index-1}/{len(self._timed_mix.route)-1}步')
-        self.log(f'定时电极 {prefix}：电极{label}；从此计时{self._timed_mix.dwell_s:g}s')
+        if getattr(self._timed_mix,'visual_enabled',False):
+            self.log(f'视觉任务电极 {prefix}：电极{label}；从此拍重新采集到位证据')
+        else:self.log(f'定时电极 {prefix}：电极{label}；从此计时{self._timed_mix.dwell_s:g}s')
         if self._timed_mix_kind == 'open_loop':
             self._open_loop_on_applied(eid, at)
 
@@ -162,7 +195,7 @@ class TimedMixingControllerMixin:
         if (self._timed_mix_kind == 'open_loop' and self._open_loop_journal.error):
             self._timed_mix.stop()
             self.log(f'开环日志异常，停止后续步进：{self._open_loop_journal.error}')
-        if self._timed_mix_kind == 'open_loop' and self._timed_mix_mode != '仿真':
+        if self._timed_mix_kind in ('open_loop','pair_cycle') and self._timed_mix_mode != '仿真':
             with self.electrode_event_stream.lock:
                 known = self.electrode_event_stream.known
             if not known or self.hardware_state_uncertain:
@@ -182,8 +215,17 @@ class TimedMixingControllerMixin:
             self._timed_mix_inflight_changes = {}
             if result is not None and result.applied:
                 self._timed_mix_accept(eid, changes, at, getattr(result,'sequence',''))
+            elif result is None and error=='vision_expired_before_send' and getattr(self._timed_mix,'visual_enabled',False):
+                # The worker did not enter the serial client. No electrode has changed.
+                seq=self._timed_mix
+                seq.pending=seq._pending_requested_at=seq._pending_resume_anchor=None
+                if seq.running and not seq.index:
+                    seq.stop();self.log('初始保持提交前视觉证据过期；未发送事务，请重新核对起点')
+                elif seq.running:
+                    from .visual_execution import protective_hold
+                    protective_hold(self,seq,'提交前证据过期，未发送事务')
             else:
-                if isinstance(eid, ManualTransaction):
+                if isinstance(eid, ManualTransaction) and self._timed_mix_kind=='open_loop':
                     self._open_loop_manual_record('failed',eid,
                         sequence=getattr(result,'sequence',''),reason=error or getattr(result,'error','unknown'))
                     self._open_loop_manual_inflight = None
@@ -214,12 +256,71 @@ class TimedMixingControllerMixin:
                 self._finish_timed_mixing()
                 return
             if self._timed_mix_kind == 'open_loop':
-                eid = self._timed_mix.next_request(time.monotonic(), manual_step=self._timed_mix_step_requested)
+                seq=self._timed_mix;now=time.monotonic()
+                if (getattr(seq,'pause_after_phase',False) and seq.index and seq.pending is None
+                        and seq.transfer_ack_at is None):
+                    seq.pause_after_phase=False
+                    base=seq.plan.active_at(seq.index-1)
+                    if self._open_loop_state_rejection(base) or self._active_electrode_ids()!=base:
+                        seq.suspended=True
+                        self.open_loop_status_var.set('暂停保护：当前电极与回执不符，不允许手动操作')
+                    else:self._zju_enter_refill('refill_pause')
+                once=getattr(seq,'operator_next',None)
+                if (getattr(seq,'clock_enabled',False) and not seq.suspended and seq.pending is None
+                        and seq.transfer_ack_at is None and 0<seq.index<seq.plan.length
+                        and seq.deadline is not None and now>=seq.deadline):
+                    base=seq.plan.active_at(seq.index-1)
+                    reason=(('正在退出或通信不可用' if (not self.is_connected or self.hardware_state_uncertain
+                            or self._timed_mix_disconnect_requested or self._timed_mix_release_requested) else '')
+                            or seq.plan.limit_reason(seq.index,self._zju_limits) or self._open_loop_state_rejection(base)
+                            or ('画布与回执不符' if self._active_electrode_ids()!=base else ''))
+                    if reason or self._open_loop_journal.error:
+                        seq.clock_enabled=False;seq.suspended=True
+                        self.open_loop_status_var.set('定时步进保护暂停：'+(reason or '记录失败'))
+                    else:self._timed_mix_step_requested=True
+                if (once is not None and not seq.suspended and seq.pending is None
+                        and seq.deadline is not None and now>=seq.deadline):
+                    seq.operator_next=None
+                    base=seq.plan.active_at(once-1)
+                    if (seq.index!=once or self._open_loop_state_rejection(base) or self._active_electrode_ids()!=base
+                            or seq.plan.limit_reason(once,self._zju_limits)):
+                        self.log('人工单步取消：上下文、导通上限或回执状态改变')
+                        seq.stop();self._finish_timed_mixing();return
+                    self._open_loop_journal.step('operator_one_step',once,seq.plan.active_at(once),seq.plan.positions_at(once))
+                    if self._open_loop_journal.error:
+                        seq.stop();self._finish_timed_mixing();return
+                    self._timed_mix_step_requested=True
+                if getattr(seq,'visual_enabled',False):
+                    from .visual_execution import next_visual_request,protective_hold
+                    self._timed_mix_step_requested=False
+                    try:eid=next_visual_request(self,seq,now)
+                    except Exception as exc:
+                        protective_hold(self,seq,f'视觉核对异常：{exc}');eid=None
+                else:eid = seq.next_request(now, manual_step=self._timed_mix_step_requested)
+            elif self._timed_mix_kind=='pair_cycle':
+                seq=self._timed_mix
+                if self._open_loop_state_rejection(seq.expected) or self._active_electrode_ids()!=seq.expected:
+                    self.hardware_state_uncertain=True
+                    self.log('互补停止：电极状态与回执不符')
+                    seq.stop();self._finish_timed_mixing();return
+                eid=seq.next_request(time.monotonic())
+                if eid is None:
+                    intent=seq.next_manual(self.hardware_reminder_ids)
+                    if intent is not None:
+                        self._timed_mix_start_transaction(intent,dict(intent.changes))
             else:
                 eid = self._timed_mix.next_request(time.monotonic())
             if eid is not None:
                 if self._timed_mix_kind == 'open_loop':
                     self._timed_mix_step_requested = False
+                    if (isinstance(eid,DispenseCommand) and eid.restoring) or isinstance(eid,ResumeHold):
+                        expected=self._timed_mix.active_id
+                        reason=self._open_loop_state_rejection(expected)
+                        if reason or self._active_electrode_ids()!=expected:
+                            self.log('取消延迟恢复，未发新事务：'+(reason or '转移后的电极状态不匹配'))
+                            self._timed_mix.stop()
+                            self._finish_timed_mixing()
+                            return
                     self._open_loop_on_request(eid)
                     if self._open_loop_journal.error:
                         self._timed_mix.stop()
@@ -236,6 +337,11 @@ class TimedMixingControllerMixin:
             return
         if self._timed_mix_kind == 'single_cycle':
             return self._stop_single_electrode_cycle()
+        if self._timed_mix_kind=='pair_cycle' and not self._timed_mix_release_requested:
+            self._timed_mix.request_stop()
+            self.pair_controls.status.set('正在停止：等待在途回执并关闭配对电极')
+            self._timed_mix_tick()
+            return
         self._timed_mix.stop()
         if self._timed_mix_kind == 'open_loop':
             self._cancel_open_loop_manual('operator_stop')
@@ -249,7 +355,15 @@ class TimedMixingControllerMixin:
         if self._timed_mix_after_id is not None:
             self.root.after_cancel(self._timed_mix_after_id)
             self._timed_mix_after_id = None
-        if not self.hardware_state_uncertain:
+        if self._timed_mix_kind=='pair_cycle':
+            self.pair_controls.lock(False)
+            if self.hardware_state_uncertain:
+                self._open_loop_release_required=True
+            status=('电极状态未知，请核查并全部关闭' if self.hardware_state_uncertain else
+                    '配对电极已确认关闭，其余电极保持' if self._timed_mix.complete else '互补已中止')
+            self.pair_controls.status.set(status)
+            self.log('双极互补结束：'+status)
+        elif not self.hardware_state_uncertain:
             self.timed_mix_status_var.set('定时循环完成 · 保持末电极' if self._timed_mix.complete else '已停止 · 保持最后生效电极')
         if self._timed_mix_release_requested:
             self._timed_mix_release_requested = False

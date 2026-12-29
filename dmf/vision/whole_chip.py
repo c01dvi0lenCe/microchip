@@ -32,7 +32,7 @@ class DetectionFrame:
     def processing_ms(self): return (self.completed_perf_ns-self.started_perf_ns)/1e6
 
 
-FIELDS=('frame_id','sdk_frame_number','source_timestamp_s','source_timestamp_kind','clock_domain',
+FIELDS=('frame_id','sdk_frame_number','capture_epoch','source_timestamp_s','source_timestamp_kind','clock_domain',
     'device_ticks_raw','receive_monotonic_ns','receive_perf_counter_ns','submitted_perf_ns','started_perf_ns',
     'completed_perf_ns','pipeline_ms','processing_ms','roi','tile_count','backend','batch_size',
     'components','foreground_px','mean_luma','quality_diagnostic','inference_queue_overwrites',
@@ -65,9 +65,9 @@ class WholeChipDetector:
     def submit(self,packet):
         with self.lock:
             if self.stopping.is_set() or self.finishing.is_set() or self.log.error:return False
-            key=(packet.video_id,packet.capture_identity)
-            same_source=self._last_key is not None and key[0]==self._last_key[0]
-            if self._last_key is not None and key[0]==self._last_key[0] and key[1]<=self._last_key[1]:
+            key=(packet.video_id,*packet.capture_key)
+            same_source=self._last_key is not None and key[:2]==self._last_key[:2]
+            if self._last_key is not None and key[0]==self._last_key[0] and packet.capture_key<=self._last_key[1:]:
                 self.duplicate_frames+=1; self._event('duplicate_or_old_frame',packet.frame_id,str(key)); return False
             stamp=time.perf_counter_ns()
             if self._last_submit is not None and stamp>self._last_submit:
@@ -178,6 +178,7 @@ class WholeChipDetector:
                 result=DetectionFrame(packet,mask,roi,parts,len(tiles),submitted,started,ended,
                     str(self.predictor.device),int(self.predictor.batch_size),error,quality)
                 self.log.append('frames',dict(frame_id=packet.frame_id,sdk_frame_number=packet.capture_identity,
+                    capture_epoch=packet.capture_key[0],
                     source_timestamp_s=packet.timestamp_s,source_timestamp_kind=packet.timestamp_source,
                     clock_domain=packet.timestamp_clock_domain,device_ticks_raw=timing.device_ticks_raw if timing else '',
                     receive_monotonic_ns=timing.receive_monotonic_ns if timing else '',

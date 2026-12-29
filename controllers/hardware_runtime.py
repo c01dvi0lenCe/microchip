@@ -234,8 +234,14 @@ class HardwareRuntimeMixin:
         if self.auto_running:
             self.log("闭环运行中，手动电极操作已忽略")
             return
-        if self._timed_mix_owned and self._timed_mix_kind == 'single_cycle':
-            self.log('单电极循环占用电极，手动操作已忽略')
+        if self._timed_mix_owned and self._timed_mix_kind=='pair_cycle':
+            i=electrode_id(*cell)
+            if (not self.is_connected or self.hardware_state_uncertain or self._timed_mix_release_requested
+                    or self._timed_mix_disconnect_requested or not self._timed_mix.enqueue(i,self.hardware_reminder_ids)):
+                self.log(f'电极 {i} 未切换：互补占用、状态未确认或受保护');return False
+            self._timed_mix_tick();return True
+        if self._timed_mix_owned and self._timed_mix_kind=='single_cycle':
+            self.log('定时循环占用电极，手动操作已忽略')
             return
         eid = electrode_id(cell[0], cell[1], self.cols)
         if hasattr(self, 'single_cycle_electrode_var'):
@@ -245,6 +251,27 @@ class HardwareRuntimeMixin:
 
         if self._shared_open_loop_manual():
             return self._apply_manual_electrode_changes({eid: 0 if current_state else 1})
+
+        if self._operator_only and not self._timed_mix_owned:
+            if self._idle_switch_blocked():
+                self.open_loop_status_var.set('任务或空背景采集中，未改变电极');return False
+            reason=('串口未连接' if not self.is_connected else
+                    '硬件状态未知' if self.hardware_state_uncertain else self._open_loop_state_rejection(active_ids))
+            if not current_state and not reason:
+                if eid in self.hardware_reminder_ids:reason='故障或保护电极不可点亮'
+                elif len(active_ids)>=50:reason='已达 50 极上限'
+            if reason:
+                self.open_loop_status_var.set(f'电极 {eid} 未切换：{reason}');self.log(self.open_loop_status_var.get());return False
+            ok=self._apply_manual_electrode_changes({eid:1-current_state})
+            if ok:
+                d=self.layout_desk
+                d.invalidate();d.generation+=1
+                if d.window:d.window.rows.clear()
+                d.last=d.last_packet=None
+                self._open_loop_plan=None
+                self.open_loop_status_var.set(f'电极 {eid} 已确认'+('关闭' if current_state else '开启')+'；其余保持')
+                self._draw_matrix_canvas()
+            return ok
 
         if additive:
             self._apply_manual_electrode_changes({eid: 0 if current_state else 1})
@@ -434,6 +461,8 @@ class HardwareRuntimeMixin:
             self.root.after(50, self.on_close)
             return
         self.stop_event.set()
+        observer=getattr(self,'_letter_observer',None)
+        if observer is not None:observer.shutdown()
         self.auto_running = False
         self.camera_running = False
         if hasattr(self, "_hardware_camera_stop"):

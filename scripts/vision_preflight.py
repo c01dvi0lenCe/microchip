@@ -39,11 +39,18 @@ def make_report(repo=ROOT,model_folder=None,query_cuda=True):
         result.update(model_ready=True,model_package=str(model_folder),model_weights_sha256=meta['weights_sha256'])
     except Exception as exc:warnings.append('Model package not ready: '+str(exc))
     try:
-        import yaml
-        local=repo/'configs/camera_mvs.local.yaml';base=repo/'configs/camera_mvs.yaml'
-        path=local if local.exists() else base
-        config=yaml.safe_load(path.read_text(encoding='utf-8')) if path.exists() else {}
+        from dmf.experiment.camera_config import load_camera_config
+        base=repo/'configs/camera_mvs.yaml'
+        config=load_camera_config(base) if base.exists() else {}
         parameters=(config or {}).get('source',{}).get('parameters',{})
+        result['recording_backend']=parameters.get('recording_backend','sdk')
+        if result['recording_backend']=='parallel_mjpeg':
+            import cv2
+            result['opencv_version']=cv2.__version__
+            result['recording_api_present']=all(hasattr(cv2,key) for key in
+                ('VIDEOWRITER_PROP_RAW_VIDEO','VIDEOWRITER_PROP_KEY_INTERVAL'))
+            if not result['recording_api_present']:
+                warnings.append('Parallel MJPEG requires the project vision environment; run setup_vision_env.cmd')
         sdk=parameters.get('sdk_python_path') or os.environ.get('MVS_SDK_PYTHON')
         if not sdk and os.environ.get('MVCAM_COMMON_RUNENV'):
             sdk=str(Path(os.environ['MVCAM_COMMON_RUNENV'])/'Samples/Python/MvImport')
@@ -60,7 +67,8 @@ def main(argv=None):
     args=parser.parse_args(argv)
     report=make_report(model_folder=args.model_package)
     print(json.dumps(report,ensure_ascii=False,indent=2))
-    return 0 if report['base_gui_ready'] and (not args.require_model or report['model_ready']) else 1
+    return 0 if (report['base_gui_ready'] and report.get('recording_api_present',True)
+                 and (not args.require_model or report['model_ready'])) else 1
 
 
 if __name__=='__main__':raise SystemExit(main())

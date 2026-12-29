@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import cv2
 import numpy as np
-from dmf.experiment.mvs_camera import MvsCamera
+from dmf.experiment.mvs_camera import MvsCamera, _MjpegAvi
 from dmf.recording import sidecar_paths
 from tests.test_mvs_camera import PixelTypes
 
@@ -54,11 +54,26 @@ class RecordingSdk:
         self.fail_encode = None
         self.stop_called = threading.Event()
         self.strategy = 'latest'
+        self.grabbing = True
         self.fault_seen = threading.Event()
 
     def MV_CC_SetGrabStrategy(self, strategy):
         self.calls.append(strategy)
+        if self.grabbing:
+            return 0x80000003
         self.strategy = strategy
+        return 0
+
+    def MV_CC_StartGrabbing(self):
+        if self.grabbing:
+            return 0x80000003
+        self.grabbing = True
+        return 0
+
+    def MV_CC_StopGrabbing(self):
+        if not self.grabbing:
+            return 0x80000003
+        self.grabbing = False
         return 0
 
     def feed(self, *ids):
@@ -75,6 +90,8 @@ class RecordingSdk:
             except queue.Empty: return 0
 
     def MV_CC_GetImageBuffer(self, out, timeout):
+        if not self.grabbing:
+            return 0x80000003
         try: frame_id = self.frames.get(timeout=min(.02, timeout / 1000))
         except queue.Empty: return 0x80000007
         if isinstance(frame_id, threading.Event):
@@ -185,6 +202,15 @@ class MvsRecordingWorkerTests(unittest.TestCase):
             self.camera.stop_recording()
         self.assertEqual(self.sdk.encoded, [bytes([22])*16])
 
+    def test_ordered_strategy_failure_restores_live_preview(self):
+        set_strategy = self.sdk.MV_CC_SetGrabStrategy
+        self.sdk.MV_CC_SetGrabStrategy = lambda s: 1 if s == 'ordered' else set_strategy(s)
+        with self.assertRaisesRegex(OSError, 'sequential recording strategy'):
+            self.camera.start_recording(self.video)
+        self.assertFalse(self.camera.recording)
+        self.sdk.frames.put(12)
+        self.assertTrue((self.camera.read(.05) == 12).all())
+
     def test_failed_sdk_buffer_release_is_a_local_loss_with_the_original_id(self):
         self.sdk.MV_CC_FreeImageBuffer = lambda frame: (_ for _ in ()).throw(OSError('release error'))
         self.camera.start_recording(self.video)
@@ -252,6 +278,57 @@ class MvsRecordingWorkerTests(unittest.TestCase):
 
 
 class MvsRecordingFileTests(unittest.TestCase):
+    def test_parallel_compression_finishes_out_of_order_but_avi_and_csv_do_not(self):
+        sdk = RecordingSdk(side=32)
+        camera = synthetic_camera(sdk)
+        camera.recording_backend = 'parallel_mjpeg'
+        first_compress = _MjpegAvi.compress
+        later_ready = threading.Event()
+
+        def shuffled(avi, frame):
+            packet = first_compress(avi, frame)
+            if frame.metadata['sdk_frame_number'] == 40:
+                if not later_ready.wait(2):
+                    raise RuntimeError('second frame never compressed')
+            else:
+                later_ready.set()
+            return packet
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(_MjpegAvi, 'compress', shuffled):
+            video = Path(folder) / 'ordered.avi'
+            camera.start_recording(video)
+            try:
+                self.assertTrue(sdk.feed(40, 100, 180).wait(1))
+            finally:
+                camera.stop_recording()
+            cap = cv2.VideoCapture(str(video))
+            try:
+                for level in (40, 100, 180):
+                    ok, image = cap.read()
+                    self.assertTrue(ok)
+                    self.assertLess(abs(image.mean() - level), 2)
+                self.assertFalse(cap.read()[0])
+            finally:
+                cap.release()
+            with sidecar_paths(video)['timestamps'].open(encoding='utf-8', newline='') as handle:
+                self.assertEqual([r['sdk_frame_number'] for r in csv.DictReader(handle)], ['40','100','180'])
+            self.assertFalse(sdk.encoded, 'parallel mode must bypass the vendor encoder')
+
+    def test_parallel_compression_failure_is_not_a_saved_frame(self):
+        sdk = RecordingSdk(side=32)
+        camera = synthetic_camera(sdk)
+        camera.recording_backend = 'parallel_mjpeg'
+        with tempfile.TemporaryDirectory() as folder, patch.object(_MjpegAvi, 'compress', side_effect=OSError('jpeg failure')):
+            video = Path(folder) / 'failed.avi'
+            camera.start_recording(video)
+            self.assertTrue(sdk.feed(35).wait(1))
+            with self.assertRaisesRegex(OSError, 'jpeg failure'):
+                camera.stop_recording()
+            manifest = json.loads(sidecar_paths(video)['manifest'].read_text(encoding='utf-8'))
+            self.assertEqual(manifest['status'], 'incomplete')
+            self.assertEqual(manifest['recorded_frames'], 0)
+            self.assertEqual(manifest['continuity']['local_dropped_frames'], 1)
+
     def test_real_avi_and_audits_reconcile_sdk_gap_overflow_and_preview_replacement(self):
         class AviSdk(RecordingSdk):
             def MV_CC_StartRecord(self, params):

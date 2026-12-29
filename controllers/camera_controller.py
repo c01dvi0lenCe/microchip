@@ -21,7 +21,7 @@ from .common import (
     time,
 )
 from dmf.experiment.sources import LiveSource
-from dmf.vision.config import load_yaml
+from dmf.experiment.camera_config import load_camera_config
 from dmf.vision.image_io import write_image
 
 CAMERA_MEDIA_ROOT = Path(r"D:\I\ZJU\有源矩阵\视觉-工业相机")
@@ -34,6 +34,10 @@ def recording_continuity_message(video):
         audit = info['continuity']
         status = {'continuous': '首末实收帧之间未发现缺号',
                   'gaps_observed': '存在跳帧，详见同目录 .gaps.csv'}.get(audit['status'], '连续性未核实')
+        settings=info.get('camera_settings',{});fps=info.get('host_receive_fps')
+        if settings.get('requested_fps') and fps is not None:
+            status+=f"；{settings['Width']}×{settings['Height']}，实收 {fps:.3f} fps"
+            if abs(fps/settings['requested_fps']-1)>.05:status+='（偏离设定超过 5%）'
         return (f"录像：实收 {audit['captured_frames']}，已写 {info['recorded_frames']}；"
                 f"取帧时已缺 {audit['sdk_missing_between_received']}，本机未写 {audit['local_dropped_frames']}。{status}")
     except (OSError, ValueError, TypeError, KeyError):
@@ -79,9 +83,9 @@ class CameraControllerMixin:
             self.last_matrix_display_time = now
         return detections[0] if detections else None
 
-    def _show_camera_frame(self, frame_rgb):
+    def _show_camera_frame(self, frame_rgb, native_size=None):
         height,width=frame_rgb.shape[:2]
-        native_size=(width,height)
+        native_size=native_size or (width,height)
         target_w, target_h = self._camera_preview_target_size()
         scale=min(1.,target_w/width,target_h/height)
         display_size=(max(1,round(width*scale)),max(1,round(height*scale)))
@@ -93,6 +97,60 @@ class CameraControllerMixin:
         self._camera_display_geometry=(*native_size,*image.size)
         photo = ImageTk.PhotoImage(image=image, master=self.camera_label)
         self._update_camera_label(photo)
+
+    def _show_camera_bgr(self, frame_bgr, observation=None):
+        height, width = frame_bgr.shape[:2]
+        target_w, target_h = self._camera_preview_target_size()
+        scale = min(1., target_w / width, target_h / height)
+        if scale < 1:
+            frame_bgr = cv2.resize(frame_bgr, (max(1, round(width * scale)), max(1, round(height * scale))),
+                                   interpolation=cv2.INTER_LINEAR)
+        display=cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+        chip=getattr(self,'_vision_roi',None)
+        if getattr(self,'_operator_only',False):
+            sx,sy=display.shape[1]/width,display.shape[0]/height
+            boxes=[(chip,(30,150,220))] if chip else []
+            observations=observation if isinstance(observation,tuple) else (observation,) if observation is not None else ()
+            auto=getattr(getattr(self,'_vision_detector',None),'auto_move',False) is True
+            if not auto:boxes.extend((r.roi,(255,175,30)) for r in (observations or getattr(self,'_vision_pixel_regions',())))
+            start=getattr(self,'_vision_select_start',None);end=getattr(self,'_vision_drag_end',None)
+            if getattr(self,'_vision_selecting',False) and start and end:
+                boxes.append(((min(start[0],end[0]),min(start[1],end[1]),
+                               abs(start[0]-end[0])+1,abs(start[1]-end[1])+1),(55,210,120)))
+            pick=getattr(self,'_outlet_pick',None)
+            if pick and pick[2]:
+                cv2.drawMarker(display,(round(pick[2][0]*sx),round(pick[2][1]*sy)),(50,210,120),cv2.MARKER_CROSS,12,2)
+            target=getattr(self,'_mix_target',None)
+            if target and getattr(self,'_mix_pair',()):
+                cv2.drawMarker(display,(round(target[0]*sx),round(target[1]*sy)),(80,145,230),cv2.MARKER_DIAMOND,13,1)
+            for (x,y,w,h),color in boxes:
+                cv2.rectangle(display,(int(x*sx),int(y*sy)),
+                    (int((x+w-1)*sx),int((y+h-1)*sy)),color,1)
+            for observation in observations:
+                x,y,w,h=observation.roi
+                contours,_=cv2.findContours(observation.mask,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE,offset=(x,y))
+                parts=observation.components
+                if auto:
+                    if not parts and observation.preview_candidate:
+                        parts=(observation.preview_candidate,)
+                    accepted={tuple(p['bbox_xywh']) for p in parts}
+                    contours=[c for c in contours if cv2.boundingRect(c) in accepted]
+                if getattr(self,'_outlet_tracks',None) and self.vision_mode_var.get()=='储液池跟随':
+                    from .reservoir_vision import observation_key
+                    key,found=getattr(self,'_task_display_parts',{}).get(observation.region_id,(None,()))
+                    parts=found if key==observation_key(observation) else ()
+                    boxes={tuple(p['bbox_xywh']) for p in parts}
+                    contours=[c for c in contours if cv2.boundingRect(c) in boxes]
+                paths=[(c*(sx,sy)).round().astype('int32') for c in contours]
+                cv2.drawContours(display,paths,-1,(30,210,30),1)
+                for part in parts:
+                    a,b=part['centroid_px']
+                    if auto:
+                        label=observation.region_id if getattr(self,'_auto_view_states',{}).get(observation.region_id)=='following' else '?'
+                        cv2.putText(display,label,(round(a*sx)+5,round(b*sy)-4),
+                            cv2.FONT_HERSHEY_SIMPLEX,.42,(245,250,245),1,cv2.LINE_AA)
+                    else:cv2.drawMarker(display,(round(a*sx),round(b*sy)),(255,165,0),cv2.MARKER_CROSS,8,1)
+        self._show_camera_frame(display, native_size=(width, height))
 
 
     def toggle_camera(self):
@@ -120,10 +178,21 @@ class CameraControllerMixin:
         if adapter is None:
             try:
                 config_path = Path(__file__).resolve().parents[1] / "configs" / "camera_mvs.yaml"
-                local_path=config_path.with_name('camera_mvs.local.yaml')
-                if local_path.exists():config_path=local_path
-                config = load_yaml(config_path)
+                config = load_camera_config(config_path)
                 source_config = config["source"]
+                self.latest_camera_frame_bgr = None
+                self._latest_camera_packet = None
+                self._hardware_first_frame = True
+                if getattr(self,'_operator_only',False):
+                    # The camera may have moved even if serial and resolution match.
+                    self._vision_roi=None;self._vision_chip_domain=None;self._vision_pixel_regions=[];self._watch_domain=None
+                    self._outlet_pick=None;self._outlet_seeds={};self._outlet_tracks={}
+                    self._mix_pair=();self._mix_window=None;self._mix_target=None
+                    self._vision_binding=None;self._vision_follow_open_loop=False
+                    self._vision_selecting=False;self._vision_select_start=None
+                    self.vision_region_var.set('自动');self._update_vision_region_choices()
+                self.camera_label.config(image='', text='正在连接工业相机…')
+                self.camera_label.image = None
                 self._hardware_camera_source = LiveSource(source_config,
                     electrode_stream=self.electrode_event_stream)
                 self._hardware_camera_queue = queue.Queue(maxsize=1)
@@ -131,8 +200,8 @@ class CameraControllerMixin:
                 self.camera_running = True
                 self.btn_camera.config(text="关闭预览", bg=self.colors["danger"],
                                        activebackground=self.colors["danger_hover"])
-                self.btn_camera_record.config(state="normal")
-                self.btn_camera_photo.config(state="normal")
+                self.btn_camera_record.config(state="disabled")
+                self.btn_camera_photo.config(state="disabled")
                 self.camera_thread = threading.Thread(
                     target=self._hardware_camera_worker, daemon=True,
                     name="mvs-camera-preview",
@@ -176,13 +245,15 @@ class CameraControllerMixin:
             return
         path = self._camera_recording_output_path()
         if hasattr(self,'_begin_linked_recording') and self._begin_linked_recording(path):return
+        if hasattr(self,'_lock_recording_options'):self._lock_recording_options(True)
         self._submit_camera_recording_command("start_recording", path)
 
     @staticmethod
     def _camera_recording_output_path():
         now = datetime.now()
         folder = CAMERA_MEDIA_ROOT / "视频" / f"{now:%Y-%m-%d}"
-        return folder / f"camera_{now:%Y%m%d_%H%M%S_%f}.avi"
+        stem=f"camera_{now:%Y%m%d_%H%M%S_%f}"
+        return folder / stem / (stem+'.avi')
 
     def take_camera_photo(self):
         if not self.camera_running or self.is_simulation_mode():
@@ -335,9 +406,26 @@ class CameraControllerMixin:
         if item is not None:
             self._latest_camera_packet=item
             self.latest_camera_frame_bgr = item.image_bgr
-            frame_rgb = cv2.cvtColor(item.image_bgr, cv2.COLOR_BGR2RGB)
+            if getattr(self,'_watch_domain',None) is not None and self._packet_domain(item)!=self._watch_domain:
+                self._vision_pixel_regions.clear();self._watch_domain=None
+                self._outlet_seeds={};self._outlet_tracks={};self._outlet_pick=None
+                self._mix_pair=();self._mix_window=None;self._mix_target=None
+                self._vision_binding=None;self._vision_follow_open_loop=False
+                self.stop_realtime_detection()
+                self.vision_status_var.set('采集域变化，检测已停止；请重新选择区域')
+            if getattr(self, '_hardware_first_frame', False):
+                self._hardware_first_frame = False
+                self.btn_camera_record.config(state='normal')
+                self.btn_camera_photo.config(state='normal')
+                source = self._hardware_camera_source
+                self.log(f'相机取流已就绪：{item.image_bgr.shape[1]}×{item.image_bgr.shape[0]}，'
+                         f'参数 {source.device_snapshot}')
             if (not getattr(self,'_operator_only',False) or self.vision_view_var.get()=='原图'
-                    or self._vision_latest_result is None):self._show_camera_frame(frame_rgb)
+                    or self._vision_latest_result is None or not self._fresh_overlay(self._vision_latest_result)):
+                now=time.monotonic()
+                if now>=getattr(self,'_next_raw_preview',0):
+                    self._show_camera_bgr(item.image_bgr)
+                    self._next_raw_preview=now+.1  # display only; acquisition and submission run independently
         if self.camera_running:
             self.camera_after_id = self.root.after(40, self._poll_hardware_camera)
 
@@ -345,6 +433,7 @@ class CameraControllerMixin:
         if hasattr(self,'_abort_recording_vision'):self._abort_recording_vision(f'camera_failed: {error}')
         if hasattr(self,'stop_realtime_detection'):self.stop_realtime_detection()
         self._latest_camera_packet=None
+        self.latest_camera_frame_bgr = None
         self.camera_running = False
         self.camera_recording = False
         self._cancel_camera_recording_timer()

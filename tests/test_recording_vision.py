@@ -7,6 +7,7 @@ import numpy as np
 from pathlib import Path
 from types import SimpleNamespace
 from concurrent.futures import Future
+from unittest.mock import patch
 
 from controllers.recording_vision import RecordingVisionMixin
 
@@ -40,6 +41,34 @@ class App(RecordingVisionMixin):
 
 
 class RecordingVisionTests(unittest.TestCase):
+    def test_slow_cold_start_preserves_separate_first_mask_budget(self):
+        with tempfile.TemporaryDirectory() as tmp, patch('controllers.recording_vision.time.monotonic') as clock:
+            app=App(Path(tmp));video=Path(tmp)/'capture.avi'
+            clock.return_value=0;app._begin_linked_recording(video)
+            detector=app._vision_detector;detector.completed=0
+            clock.return_value=30.74;app.callbacks.pop(0)()
+            self.assertTrue(detector.alive);self.assertFalse(app.commands)
+            clock.return_value=119;detector.ready=True;app.callbacks.pop(0)()
+            self.assertIn('model_ready_observed_monotonic_ns',app._recording_vision['data'])
+            clock.return_value=125;app.callbacks.pop(0)()
+            self.assertTrue(detector.alive);self.assertFalse(app.commands)
+            detector.completed=1;app.callbacks.pop(0)()
+            self.assertEqual(app.commands,[('start_recording',video)])
+
+    def test_loading_and_first_mask_timeouts_are_distinct_and_bounded(self):
+        for ready,reason in [(False,'model_load_timeout'),(True,'first_mask_timeout')]:
+            with self.subTest(reason=reason),tempfile.TemporaryDirectory() as tmp, patch(
+                    'controllers.recording_vision.time.monotonic') as clock:
+                app=App(Path(tmp));video=Path(tmp)/'cancel.avi';app._offer_raw_only=lambda _:False
+                clock.return_value=0;app._begin_linked_recording(video)
+                detector=app._vision_detector;detector.completed=0;detector.ready=ready
+                clock.return_value=8;app.callbacks.pop(0)()
+                clock.return_value=8+(app.FIRST_MASK_TIMEOUT_S if ready else app.MODEL_LOAD_TIMEOUT_S)
+                app.callbacks.pop(0)()
+                self.assertFalse(detector.alive);self.assertFalse(app.commands)
+                data=json.loads(video.with_suffix('.vision-session.json').read_text())
+                self.assertEqual(data['errors'],[reason]);self.assertEqual(data['status'],'cancelled')
+
     def test_camera_button_uses_linked_lifecycle_and_ack_hook(self):
         from controllers.camera_controller import CameraControllerMixin
         with tempfile.TemporaryDirectory() as tmp:
@@ -57,11 +86,19 @@ class RecordingVisionTests(unittest.TestCase):
     def test_missing_model_keeps_video_and_marks_incomplete(self):
         with tempfile.TemporaryDirectory() as tmp:
             app=App(Path(tmp));app.start_realtime_detection=lambda **kw:False
+            app._offer_raw_only=lambda reason:True
             video=Path(tmp)/'capture.avi';app._begin_linked_recording(video)
             self.assertEqual(app.commands,[('start_recording',video)])
             app._recording_vision_finished(video)
             data=json.loads(video.with_suffix('.vision-session.json').read_text())
             self.assertEqual(data['status'],'incomplete');self.assertTrue(data['errors'])
+
+    def test_cancel_on_load_failure_starts_no_camera_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app=App(Path(tmp));app.start_realtime_detection=lambda **kwargs:False
+            app._offer_raw_only=lambda reason:False
+            app._begin_linked_recording(Path(tmp)/'cancel.avi')
+            self.assertFalse(app.commands);self.assertIsNone(app._recording_vision)
 
     def test_disabled_link_preserves_independent_recording(self):
         with tempfile.TemporaryDirectory() as tmp:

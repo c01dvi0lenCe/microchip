@@ -17,6 +17,7 @@ class SharedManualTests(unittest.TestCase):
     def setUp(self):
         self.root = tk.Tk(); self.root.withdraw()
         self.app = STM32MatrixController(self.root, operator_only=True)
+        self.app.planning_task_var.set('规划移动路径');self.app._select_planning_task()
         self.tmp = tempfile.TemporaryDirectory()
         self.app.open_loop_output_root = Path(self.tmp.name)
         # Integration assertions control deadlines explicitly, not wall-clock

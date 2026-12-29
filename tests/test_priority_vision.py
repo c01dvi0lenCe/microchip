@@ -127,6 +127,22 @@ class PriorityVisionTests(unittest.TestCase):
             finally:self.end(d)
             self.assertTrue(list((Path(t)/'run/masks').rglob('*.png')))
 
+    def test_started_single_watch_saves_complete_late_mask_without_making_it_fresh(self):
+        region=TaskRegion('watch',(0,0,800,600))
+        with tempfile.TemporaryDirectory() as t:
+            d=self.build(Path(t)/'run',[region],inspection_enabled=False)
+            try:
+                d._age=lambda job,ended:(1.0 if job.index else 0.,'')
+                d.submit(self.packet());result=self.wait(d,'watch')
+                self.assertFalse(result.data_valid);self.assertFalse(result.control_eligible)
+                self.assertEqual(result.reason,'stale');self.assertEqual(result.tile_count,6)
+                self.assertEqual(np.count_nonzero(result.mask),2000)
+                d._age=lambda job,ended:(1.,'')
+                d.submit(self.packet(1));old=self.wait(d,'watch')
+                self.assertIsNone(old.mask);self.assertEqual(old.error,'stale_input')
+            finally:self.end(d)
+            self.assertEqual(len(list((Path(t)/'run/masks').rglob('*.png'))),1)
+
     def test_error_never_publishes_partial_task_mask(self):
         class Bad(Predictor):
             n=0

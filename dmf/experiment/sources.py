@@ -49,7 +49,9 @@ class VideoSource:
                 integer('host_receive_perf_counter_ns'),integer('device_timestamp_raw'),
                 'recorded_host_relative','host_receive',sdk_host_timestamp_raw=integer('sdk_host_timestamp_raw'),
                 receive_utc_ns=integer('host_utc_ns'),
-                relative_anchor_perf_counter_ns=int(self.recorded_metadata[0]['host_receive_perf_counter_ns']))
+                relative_anchor_perf_counter_ns=int(self.recorded_metadata[0]['host_receive_perf_counter_ns']),
+                capture_epoch=integer('capture_epoch') or 0,sensor_offset_x=integer('sensor_offset_x'),
+                sensor_offset_y=integer('sensor_offset_y'))
         else:
             timing=FrameTiming(clock_domain='video_relative',
                 timing_quality='video_pts' if kind=='video_pts' else 'fps_unverified')
@@ -89,6 +91,7 @@ class LiveSource:
         self.accepting_commands=True
         self.electrode_stream=electrode_stream
         self.close_error=''
+        self.device_snapshot={}
         self.worker=threading.Thread(target=self._capture,args=(factory or (lambda:camera_backend(config)),),daemon=True)
         self.worker.start()
 
@@ -105,6 +108,7 @@ class LiveSource:
         camera=None
         try:
             camera=factory()
+            self.device_snapshot=dict(getattr(camera,'device_snapshot',{}))
             if self.electrode_stream is not None:camera.electrode_stream=self.electrode_stream
             timeout_started=None
             while not self.stop.is_set():
@@ -132,10 +136,16 @@ class LiveSource:
                     integer('device_timestamp_raw'),'host_monotonic',
                     metadata.get('timing_quality','host_receive'),integer('exposure_start_ns'),
                     metadata.get('exposure_clock_domain','unknown'),task_epoch=integer('task_epoch'),
-                    sdk_host_timestamp_raw=integer('sdk_host_timestamp_raw'),receive_utc_ns=integer('host_utc_ns'))
+                    sdk_host_timestamp_raw=integer('sdk_host_timestamp_raw'),receive_utc_ns=integer('host_utc_ns'),
+                    capture_epoch=integer('capture_epoch') or 0,sensor_offset_x=integer('sensor_offset_x'),
+                    sensor_offset_y=integer('sensor_offset_y'),
+                    recording_path=str(camera.recording_path) if getattr(camera,'recording_path',None) else None)
                 t=received/1e9
                 kind='host_receive_monotonic' if metadata else 'host_monotonic'
-                self._put((t,image.copy(),kind,timing))
+                if not (getattr(camera,'returns_owned_frames',False) and image.flags.owndata):
+                    image=image.copy()
+                image.flags.writeable=False
+                self._put((t,image,kind,timing))
         except Exception as exc:
             if camera is not None and getattr(camera,'recording_journal',None) is not None:
                 camera.recording_journal.log.error=str(exc)

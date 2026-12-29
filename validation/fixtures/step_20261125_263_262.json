@@ -1,0 +1,13 @@
+{
+  "video": "camera_20261125_174216_271526.avi",
+  "sequence": 8,
+  "review_grid": {
+    "source": "Local square envelopes estimated from visible electrode teeth in AVI frame 0. Not registration or actual copper polygons.",
+    "anchor_id": 262, "anchor_xy": [1287, 2116], "pitch_px": 120, "pitch_mm": 3.2, "margin_px": 48
+  },
+  "tasks": [
+    {"id": "lower", "source": 263, "target": 262},
+    {"id": "upper_left", "source": 162, "target": 162},
+    {"id": "upper_right", "source": 164, "target": 164}
+  ]
+}

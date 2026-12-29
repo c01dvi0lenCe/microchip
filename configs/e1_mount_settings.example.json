@@ -1,0 +1,22 @@
+{
+  "operator_verified_final_setup": false,
+  "reference_sha256": null,
+  "design_map_sha256": null,
+  "conditions": {
+    "camera_model": "MV-CS200-10UC",
+    "camera_serial": null,
+    "lens_model": null,
+    "focal_length_mm": null,
+    "focus_setting": null,
+    "resolution": [5472, 3648],
+    "chip_height_mm": null,
+    "height_datum": null,
+    "cover_plate": null,
+    "mounting_id": null,
+    "roi": [0, 0, 5472, 3648],
+    "pixel_format": null,
+    "distortion_model_id": null,
+    "acquisition_id": "live"
+  },
+  "thresholds_px": {"rmse_px": null, "p95_px": null, "max_px": null}
+}

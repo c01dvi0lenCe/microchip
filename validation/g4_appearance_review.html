@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>G4 液滴外观复核</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#fafbfa;color:#222b2a;font:15px/1.55 "Microsoft YaHei UI",sans-serif}main{max-width:1220px;margin:auto;padding:20px}header,.tools,.choices,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between;border-bottom:2px solid #32564c;padding-bottom:12px}h1{font-size:24px;margin:0}h2{font-size:19px;margin:0}.tools{margin:14px 0}select,button{font:inherit;padding:4px 9px;background:white;border:1px solid #98a9a5;border-radius:4px;cursor:pointer}button:disabled{opacity:.45}button#export{color:white;background:#265648}.images,.context{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}figure{margin:8px 0}figure img{width:100%;aspect-ratio:1;object-fit:contain;background:#e5e8e7;display:block}figcaption{font-size:14px;color:#3b4544;padding-bottom:4px}fieldset{border:0;border-top:1px solid #c9d4d0;margin:10px 0;padding:10px 0}legend{font-weight:600}label{cursor:pointer}input,select{accent-color:#265648}.choices label{white-space:nowrap}#meta{font-size:13px;overflow-wrap:anywhere;color:#525f5c}.context img{max-height:230px}summary{cursor:pointer}footer{justify-content:space-between;padding-top:8px}#notice{color:#875520}textarea{width:100%;font:inherit;min-height:44px;border:1px solid #aab5b1}p{margin:6px 0}@media(max-width:680px){main{padding:10px}.images{grid-template-columns:repeat(2,minmax(0,1fr))}.images figure:first-child{grid-column:1/-1}.choices{gap:8px}.tools{gap:5px}.context{grid-template-columns:1fr 1fr}}
+</style>
+<main>
+<header><h1>G4 液滴外观复核</h1><span id="count"></span></header>
+<div class="tools"><label>样本 <select id="group"><option value="T">透明候选</option><option value="">全部样本</option><option value="W">白滴</option><option value="N">背景与干扰</option></select></label><select id="item" aria-label="样本编号"></select><button id="prev" title="上一项" aria-label="上一项">←</button><button id="next" title="下一项" aria-label="下一项">→</button></div>
+<h2 id="heading"></h2><p id="meta"></p>
+<div class="images"><figure><figcaption>原始局部</figcaption><a id="rawLink" target="_blank" rel="noopener"><img id="raw" alt="原始相机局部图"></a></figure><figure><figcaption>G4 预测掩膜</figcaption><img id="g4" alt="同帧 G4 输出"></figure><figure><figcaption>候选轮廓（非真值）</figcaption><img id="overlay" alt="图像边缘草稿叠加"></figure></div>
+<p id="draftInfo"></p>
+<details><summary>前后帧与原片全景</summary><div class="context"><figure><figcaption id="earlier"></figcaption><img id="before" alt="之前的同一区域"></figure><figure><figcaption>原片取样位置</figcaption><img id="context" alt="原片全景及取样框"></figure><figure><figcaption id="later"></figcaption><img id="after" alt="之后的同一区域"></figure></div></details>
+<fieldset><legend>中心对象是什么？</legend><div id="identity" class="choices"></div></fieldset>
+<fieldset><legend>候选轮廓</legend><div id="boundary" class="choices"></div></fieldset>
+<label for="notes">备注（可选）</label><textarea id="notes"></textarea>
+<footer><span id="notice" role="status"></span><button id="export">导出复核结果</button></footer>
+</main>
+<script>
+const pack=/*MANIFEST*/null, $=id=>document.getElementById(id);
+const key='g4-triage-v1:'+pack.weights_sha256+':'+pack.items.map(r=>r.raw_pixel_sha256).join(',');
+let state={},group=[],row;
+try{state=JSON.parse(localStorage.getItem(key)||'{}')||{}}catch{}
+function remember(){try{localStorage.setItem(key,JSON.stringify(state));$('notice').textContent='本机暂存；导出后可交回复核结果。'}catch{$('notice').textContent='未能暂存，请在关闭前导出。'}
+ $('count').textContent='已判读 '+pack.items.filter(x=>state[x.id]?.identity).length+' / '+pack.items.length}
+function options(id,values){
+ for(const value of values){const label=document.createElement('label'),btn=document.createElement('input');
+ btn.type='radio';btn.name=id;btn.value=value;label.append(btn,document.createTextNode(value));$(id).append(label);
+ btn.onchange=()=>{(state[row.id]??={})[id]=value;remember()}}}
+options('identity',['样品液滴','气泡','反光','界面边缘','空背景','不确定']);options('boundary',['贴合','需要修改','不适用','不确定']);
+function show(){
+ row=group[$('item').selectedIndex];const s=state[row.id]||{};
+ $('heading').textContent=row.id+' · '+row.category;
+ $('meta').textContent=row.video+'　原片帧 '+row.frame+'（零基）　SDK '+(row.sdk||'未记录');
+ for(const id of ['raw','g4','overlay','before','after','context'])$(id).src=row.id+'/'+id+(id==='context'?'.jpg':'.png');
+ $('rawLink').href=$('raw').src;$('earlier').textContent='之前 · 帧 '+row.near_frames[0];$('later').textContent='之后 · 帧 '+row.near_frames[1];$('draftInfo').textContent=row.draft_method;
+ for(const input of document.querySelectorAll('input[type=radio]'))input.checked=s[input.name]===input.value;
+ $('notes').value=s.notes||'';$('prev').disabled=$('item').selectedIndex===0;$('next').disabled=$('item').selectedIndex===group.length-1;
+ $('count').textContent='已判读 '+pack.items.filter(x=>state[x.id]?.identity).length+' / '+pack.items.length}
+function filter(){group=pack.items.filter(x=>x.id.startsWith($('group').value));$('item').replaceChildren(...group.map(x=>new Option(x.id,x.id)));show()}
+$('notes').oninput=()=>{(state[row.id]??={}).notes=$('notes').value;remember()};
+$('group').onchange=filter;$('item').onchange=show;
+$('prev').onclick=()=>{$('item').selectedIndex--;show()};$('next').onclick=()=>{$('item').selectedIndex++;show()};
+$('export').onclick=()=>{const data={schema:'g4_appearance_identity_review_v1',reviewed_at:new Date().toISOString(),weights_sha256:pack.weights_sha256,semantic_ground_truth:false,items:pack.items.map(x=>({id:x.id,video:x.video,frame:x.frame,roi:x.roi,raw_pixel_sha256:x.raw_pixel_sha256,identity:state[x.id]?.identity||null,boundary:state[x.id]?.boundary||null,notes:state[x.id]?.notes||''}))};
+ const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.href=url;a.download='G4外观复核结果.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000)};
+filter();
+</script></html>

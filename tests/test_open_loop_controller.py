@@ -225,6 +225,7 @@ class RouteStartupTests(unittest.TestCase):
             guard.start(); self.addCleanup(guard.stop)
         self.root=tk.Tk(); self.root.withdraw()
         self.app=STM32MatrixController(self.root,operator_only=True)
+        self.app.planning_task_var.set('规划移动路径');self.app._select_planning_task()
         self.temp=tempfile.TemporaryDirectory()
         self.app.open_loop_output_root=Path(self.temp.name)
         app=self.app
@@ -283,6 +284,225 @@ class RouteStartupTests(unittest.TestCase):
         self.assertEqual(self.lines,['BEGIN:21']+[f'SET:{i}:0' for i in sorted(set(initial)&{190,191,192})]+['COMMIT:21'])
         self.assertIsNone(self.app._timed_mix.deadline)
         self.assertEqual(self.app._timed_mix.index,0)
+
+    def test_operator_pair_colors_survive_redraw_without_hiding_activation(self):
+        a = self.app
+        ctrl = a.pair_controls
+        canvas = a.manual_canvas
+        a.matrix_canvas = canvas
+        # Tk reports 1 x 1 for a withdrawn window. Use the manual canvas's requested size.
+        for axis in ('width', 'height'):
+            self.enterContext(patch.object(canvas, 'winfo_' + axis, return_value=int(canvas[axis])))
+
+        def click(eid):
+            a.hover_cell = cell_from_electrode_id(eid)
+            x, y = a._cell_center_on_canvas(a.hover_cell)
+            a.on_matrix_click(SimpleNamespace(widget=canvas, x=int(x), y=int(y)), manual=True)
+
+        def color(eid):
+            x, y = a._cell_center_on_canvas(cell_from_electrode_id(eid))
+            for item in reversed(canvas.find_overlapping(x, y, x, y)):
+                if canvas.type(item) == 'rectangle' and canvas.itemcget(item, 'fill'):
+                    return canvas.itemcget(item, 'fill')
+            self.fail(f'No cell background for {eid}')
+
+        ctrl.pick.invoke()
+        background = color(44)
+        click(44)
+        pending = color(44)
+        self.assertNotEqual(pending, background)
+        click(46)
+        self.assertEqual(color(44), pending)
+        self.assertEqual(color(46), background)
+        click(45)
+        paired = color(44)
+        self.assertNotIn(paired, (background, pending, a.colors['btn_on']))
+        self.assertEqual(color(45), paired)
+        click(124)
+        click(144)
+        ctrl.pick.invoke()
+        a._draw_matrix_canvas()
+        self.assertEqual(color(44), paired)
+        self.assertNotEqual(color(124), paired)
+        self.assertEqual(color(124), color(144))
+        a.update_ui_only(45, 1)
+        a._draw_matrix_canvas()
+        self.assertEqual(color(45), a.colors['btn_on'])
+        self.assertEqual(color(44), paired)
+        ctrl.pick.invoke()
+        click(44)
+        self.assertEqual(color(44), background)
+        self.assertEqual(color(45), a.colors['btn_on'])
+        ctrl.clear.invoke()
+        self.assertEqual(color(124), background)
+        click(411)
+        click(387)
+        self.assertEqual(color(411), color(387))
+        self.assertNotEqual(color(411), background)
+        self.assertFalse(self.lines)
+
+    def test_operator_pair_switches_atomically_and_only_releases_its_two_cells(self):
+        a=self.app;ctrl=a.pair_controls
+        self.acknowledge_initial({45,203})
+        for i in (45,203):a.update_ui_only(i,1)
+        ctrl.pick.invoke()
+        for i in (44,45,124,125):
+            with patch.object(a,'_canvas_to_cell',return_value=cell_from_electrode_id(i)):
+                a.on_matrix_click(SimpleNamespace(widget=a.manual_canvas,x=0,y=0),manual=True)
+        self.assertEqual(ctrl.pairs,[(44,45),(124,125)]);self.assertFalse(self.lines)
+        ctrl.ms.set('2000')
+        ctrl.button.invoke()
+        self.assertTrue(self.commit.wait(2))
+        self.assertEqual(self.lines,['BEGIN:21','SET:44:1','SET:45:0','SET:124:1','SET:125:0','COMMIT:21'])
+        self.assertEqual(a._active_electrode_ids(),{45,203})
+        self.assertFalse(a.manual_toggle_electrode(cell_from_electrode_id(124)))
+        self.assertTrue(a.manual_toggle_electrode(cell_from_electrode_id(204)))
+        self.ack();self.assertEqual(a._active_electrode_ids(),{44,124,203})
+        self.assertTrue(self.commit.wait(2));self.assertEqual(self.lines[-3:],['BEGIN:22','SET:204:1','COMMIT:22'])
+        self.ack();self.assertEqual(a._active_electrode_ids(),{44,124,203,204})
+        a._timed_mix.deadline=0;a._timed_mix_tick();self.assertTrue(self.commit.wait(2))
+        self.assertEqual(self.lines[-6:],['BEGIN:23','SET:44:0','SET:45:1','SET:124:0','SET:125:1','COMMIT:23'])
+        self.assertTrue(a.manual_toggle_electrode(cell_from_electrode_id(203)))
+        self.ack();self.assertTrue(self.commit.wait(2))
+        self.assertEqual(self.lines[-3:],['BEGIN:24','SET:203:0','COMMIT:24'])
+        ctrl.button.invoke()  # stop during an independent manual transaction
+        self.assertFalse(a.manual_toggle_electrode(cell_from_electrode_id(99)))
+        self.ack();self.assertTrue(self.commit.wait(2))
+        self.assertEqual(self.lines[-6:],['BEGIN:25','SET:44:0','SET:45:0','SET:124:0','SET:125:0','COMMIT:25'])
+        self.ack();self.assertFalse(a._timed_mix_owned)
+        self.assertEqual(a._active_electrode_ids(),{204})
+        self.assertNotIn('ALL_OFF',self.lines)
+
+    def test_operator_pair_rejects_fault_and_failed_ack_never_starts_b(self):
+        a=self.app;ctrl=a.pair_controls
+        ctrl.pairs=[(91,92)]
+        self.assertFalse(ctrl.toggle());self.assertFalse(self.lines)
+        ctrl.pairs=[(44,45)]
+        self.assertTrue(ctrl.toggle());self.assertTrue(self.commit.wait(2))
+        self.ack(error=True)
+        self.assertTrue(a.hardware_state_uncertain);self.assertFalse(a._timed_mix_owned)
+        self.assertNotIn('SET:45:1',self.lines)
+        self.assertFalse(ctrl.toggle())
+
+    def test_pair_all_off_drains_pending_and_does_not_restart(self):
+        a=self.app;ctrl=a.pair_controls
+        ctrl.pairs=[(44,45)]
+        self.assertTrue(ctrl.toggle());self.assertTrue(self.commit.wait(2))
+        a.reset_all()
+        self.ack()
+        self.assertFalse(a._timed_mix_owned)
+        self.assertEqual(self.lines[-1],'ALL_OFF')
+        self.assertNotIn('SET:45:1',self.lines)
+        self.assertFalse(a._active_electrode_ids())
+
+    def test_pair_disconnect_closes_pair_before_closing_serial(self):
+        a=self.app;ctrl=a.pair_controls
+        ctrl.pairs=[(44,45)]
+        self.assertTrue(ctrl.toggle());self.assertTrue(self.commit.wait(2))
+        a.toggle_connection()
+        self.assertTrue(a.is_connected)
+        self.ack();self.assertTrue(self.commit.wait(2));self.ack()
+        self.assertFalse(a._timed_mix_owned);self.assertFalse(a.is_connected)
+        self.assertNotIn('SET:45:1',self.lines)
+        self.assertEqual(self.lines[-4:],['BEGIN:22','SET:44:0','SET:45:0','COMMIT:22'])
+
+    def test_visual_group_waits_for_both_and_matching_ack_then_verifies_terminal(self):
+        import time
+        from controllers.bench_layout_plan import LayoutPlan
+        from controllers.live_letter_preview import LiveObserver
+        from dmf.vision.live_array_sites import Window,CLEAR,PRESENT,UNKNOWN
+        from dmf.vision.phase_body_contact import destinations,HIT,MISS
+        a=self.app
+        a.planning_task_var.set('视觉路径规划');a._select_planning_task()
+        desk=a.layout_desk;domain=('in_memory',1)
+        plan=LayoutPlan({'D1':(43,44,45),'D2':(203,204,205)},frozenset(),frozenset(),run_outlets=frozenset())
+        desk.plan=plan;desk.detecting=True;desk.goals={45,205};desk.window=Window()
+        observer=a._letter_observer=LiveObserver(a)
+        observer.copper.revision=1
+        a.camera_running=True
+        self.addCleanup(setattr,a,'camera_running',False)
+        frame=0
+        def capture(ns,k,ok):
+            nonlocal frame
+            frame+=1
+            ids=plan.positions_at(k)
+            sites=dict.fromkeys(range(1,401),CLEAR);sites.update(dict.fromkeys(ids.values(),PRESENT))
+            timing=SimpleNamespace(receive_perf_counter_ns=ns,capture_epoch=domain[1])
+            a._latest_camera_packet=SimpleNamespace(video_id=domain[0],timing=timing)
+            desk.window.add('desk',domain,frame,ns,ns,sites)
+            if not a._timed_mix_owned:return
+            seq=a._timed_mix
+            anchor=a._zju_applied_ns
+            evidence={n:dict(b=b,c=c,body=PRESENT if n in ok else UNKNOWN,
+                contact=HIT if n in ok and c else MISS,covered=n in ok,centroid=None,reference_revision=1)
+                for n,(b,c,_) in destinations(plan.routes,k).items()}
+            observer.body_review.add((seq,k,anchor,'实物'),domain,frame,ns,ns,anchor,evidence)
+        base=time.perf_counter_ns()-320_000_000
+        for j in range(5):capture(base+j*80_000_000,0,())
+        desk.frozen=desk.snapshot()
+        with patch.object(a,'_watch_letter'),patch('controllers.open_loop_controller.messagebox.askyesno',return_value=True):
+            self.assertTrue(desk.start(),a.open_loop_status_var.get())
+        self.assertTrue(self.commit.wait(2));self.ack()
+        seq=a._timed_mix
+        def samples(k,n,ready):
+            for _ in range(n):
+                time.sleep(.066);capture(time.perf_counter_ns(),k,ready);a._timed_mix_tick()
+        samples(0,5,('D1',))
+        self.assertFalse(self.commit.is_set());self.assertFalse(a.step_open_loop())
+        before=list(self.lines)
+        a.pause_resume_open_loop()
+        self.assertTrue(seq.suspended)
+        samples(0,5,('D1','D2'))
+        a.pause_resume_open_loop();self.assertFalse(seq.suspended)
+        a._timed_mix_tick();self.assertEqual(before,self.lines)
+        samples(0,5,('D1','D2'));self.assertTrue(self.commit.wait(1))
+        a.electrode_transactions.feed_line('ACK:9999:APPLIED');a._timed_mix_tick()
+        self.assertEqual(seq.index,1);self.assertEqual(self.lines.count('COMMIT:22'),1)
+        self.ack()
+        samples(1,5,('D1',));samples(1,5,('D2',))
+        self.assertFalse(self.commit.is_set())
+        samples(1,5,('D1','D2'));self.assertTrue(self.commit.wait(1));self.ack()
+        self.assertTrue(seq.running)
+        samples(2,5,('D1',));self.assertTrue(seq.running)
+        a._zju_applied_ns-=21_000_000_000
+        a._timed_mix_tick();self.assertTrue(seq.suspended)
+        self.assertFalse(seq.complete);self.assertIsNotNone(a._zju_refill)
+        a.pause_resume_open_loop()
+        samples(2,5,('D1','D2'))
+        self.assertTrue(seq.complete);self.assertFalse(a._timed_mix_owned)
+        self.assertEqual(a._active_electrode_ids(),{45,205})
+        self.assertEqual(sum(s.startswith('COMMIT:') for s in self.lines),3)
+        manifest=json.loads((a._open_loop_output_dir/'manifest.json').read_text(encoding='utf8'))
+        self.assertEqual(manifest['status'],'visual_terminal_confirmed')
+        self.assertTrue(manifest['vision_used_for_advancement'])
+        with (a._open_loop_output_dir/'视觉切拍.csv').open(encoding='utf-8-sig') as f:
+            decisions=list(csv.DictReader(f))
+        self.assertEqual([r['decision'] for r in decisions],['advance','advance','hold','terminal'])
+        self.assertEqual(set(json.loads(decisions[-1]['evidence'])),{'D1','D2'})
+        a.camera_running=False
+
+    def test_clicked_pair_precheck_displays_detour_without_transaction(self):
+        self.app._route_pairs = [tuple(cell_from_electrode_id(i) for i in pair)
+                                 for pair in ((224,230),(230,224))]
+        plan = self.app.precheck_open_loop()
+        self.assertIsNotNone(plan, self.app.open_loop_status_var.get())
+        self.assertIn('已自动绕行', self.app.open_loop_status_var.get())
+        self.assertEqual(plan.positions_at(plan.length-1), {'D1':230,'D2':224})
+        self.assertEqual(self.lines, [])
+
+    def test_direct_step_runs_one_synchronized_frame_without_camera_or_timer_advance(self):
+        app=self.app
+        app._route_pairs=[tuple(cell_from_electrode_id(i) for i in pair) for pair in ((101,104),(261,264))]
+        app.manual_step_btn.invoke()
+        self.assertTrue(self.commit.wait(2));self.ack();seq=app._timed_mix
+        self.assertTrue(seq.manual);self.assertEqual(seq.index,1)
+        self.assertEqual(app._active_electrode_ids(),{101,261})
+        self.assertFalse(app.step_open_loop());self.assertFalse(app._timed_mix_step_requested)
+        seq.deadline=0;app._timed_mix_tick();self.assertFalse(self.commit.is_set())
+        app.manual_step_btn.invoke();self.assertTrue(self.commit.wait(2))
+        self.assertFalse(app.step_open_loop())
+        self.ack();self.assertEqual(app._active_electrode_ids(),{102,262})
+        self.assertEqual(seq.index,2);app.stop_timed_mixing()
 
     def test_cleanup_is_separate_acknowledged_delta_then_original_first_step(self):
         app=self.app

@@ -1,0 +1,9 @@
+{
+  "video": "camera_20261125_183048_401054.avi",
+  "points": {"dropA": [1486, 1341], "dropB": [1599, 1582]},
+  "target": [1478, 1583],
+  "pitch_px": 120,
+  "bystander_audit_only": [1400, 1900, 330, 315],
+  "review_crop_xyxy": [1120, 1060, 1900, 2190],
+  "note": "Initial-frame pixel clicks and approximate grid pitch, not electrode calibration. Bystander audit and review crop never guide tracking."
+}

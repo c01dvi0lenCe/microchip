@@ -1,8 +1,10 @@
 """Queued manual intents for the real operator's timed open-loop session."""
 from collections import deque
 from dataclasses import dataclass
+import time
 
 from .open_loop_manual import OpenLoopManualOverlay
+from .zju_global import GlobalPlan
 
 
 @dataclass(frozen=True)
@@ -21,12 +23,16 @@ class OpenLoopManualControllerMixin:
         self._open_loop_manual_queue = deque()
         self._open_loop_manual_inflight = None
         self._open_loop_manual_next_id = 1
+        self._zju_refill = None
+        self._zju_recognizing = None
         self._timed_mix_inflight_changes = {}
 
     def _open_loop_manual_phase(self):
         return max(0, self._timed_mix.index - 1)
 
     def _open_loop_composed_targets(self, phase):
+        if isinstance(self._open_loop_plan,GlobalPlan):
+            return self._open_loop_plan.active_at(phase)
         if self._shared_open_loop_manual():
             return self._open_loop_manual_overlay.targets_at(phase)
         return self._open_loop_plan.active_at(phase)
@@ -48,17 +54,36 @@ class OpenLoopManualControllerMixin:
                 and self._open_loop_journal is not None
                 and not self._open_loop_journal.error)
 
+    def _manual_reasons(self, changes):
+        if isinstance(self._open_loop_plan,GlobalPlan):
+            seq=self._timed_mix
+            desk=getattr(self,'layout_desk',None)
+            if desk and desk.owns_task() and any(state and eid in desk.blocks for eid,state in changes.items()):
+                return ['本次规划的障碍电极不可手动点亮']
+            if getattr(self,'_zju_recognizing',None) is not None:return ['正在认拍，暂不接受手动切换']
+            if (not seq.suspended or seq.pending is not None or seq.transfer_ack_at is not None
+                    or self._zju_refill is None or self._zju_refill.phase != seq.index-1):
+                return ['先在完整拍回执后点“暂停加样”']
+            if self._timed_mix_worker is not None or self._open_loop_manual_inflight or self._open_loop_manual_queue:
+                return ['上一项操作尚未确认']
+            r=self._zju_refill
+            reason=(self._open_loop_state_rejection(r.active) or
+                    ('画布与确认状态不一致' if self._active_electrode_ids()!=r.active else '') or
+                    r.reason(changes,self._zju_limits[1],time.monotonic()))
+            return [reason] if reason else []
+        return self._open_loop_manual_overlay.conflict_reasons(changes,self._open_loop_manual_phase())
+
     def _queue_open_loop_manual(self, changes):
         if not self._open_loop_manual_ready():
             self.log('手动操作未排队：任务已停止、状态未知或日志不可用')
             return False
         try:
-            reasons = self._open_loop_manual_overlay.conflict_reasons(
-                changes, self._open_loop_manual_phase())
+            reasons = self._manual_reasons(changes)
         except (ValueError, TypeError) as exc:
             self.log(f'手动操作拒绝：{exc}')
             return False
         if reasons:
+            if isinstance(self._open_loop_plan,GlobalPlan):self.open_loop_status_var.set('；'.join(reasons))
             self.log('手动操作拒绝：' + '；'.join(reasons))
             return False
         pending = {eid for intent in self._open_loop_manual_queue for eid, _ in intent.changes}
@@ -92,8 +117,7 @@ class OpenLoopManualControllerMixin:
                 self._timed_mix.stop()
                 return False
             # Re-evaluate after earlier manual ACKs; queued holds may conflict together.
-            reasons = self._open_loop_manual_overlay.conflict_reasons(
-                dict(intent.changes), self._open_loop_manual_phase())
+            reasons = self._manual_reasons(dict(intent.changes))
             if reasons:
                 self._open_loop_manual_record('rejected', intent, reason='；'.join(reasons))
                 self.log('排队手动操作拒绝：' + '；'.join(reasons))
@@ -115,7 +139,13 @@ class OpenLoopManualControllerMixin:
     def _accept_open_loop_manual(self, intent, changes, at, sequence=''):
         for eid, state in changes.items():
             self.update_ui_only(eid, state)
-        self._open_loop_manual_overlay.reconcile(self._active_electrode_ids(), self._open_loop_manual_phase())
+        if isinstance(self._open_loop_plan,GlobalPlan):
+            self._zju_refill.applied(changes,at)
+            self._zju_applied_ns=time.perf_counter_ns()
+            on=sorted(i for i,v in changes.items() if v);off=sorted(i for i,v in changes.items() if not v)
+            self.open_loop_status_var.set(f'加样已确认：开 {on}、关 {off}，仍停在第 {self._zju_refill.phase} 拍')
+        else:
+            self._open_loop_manual_overlay.reconcile(self._active_electrode_ids(), self._open_loop_manual_phase())
         self._open_loop_manual_record('applied_confirmed', intent, sequence=sequence, at=at)
         self._open_loop_manual_inflight = None
         self.timed_mix_status_var.set('手动电极APPLIED已确认 · 开环任务未额外步进')

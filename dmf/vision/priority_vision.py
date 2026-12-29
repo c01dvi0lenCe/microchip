@@ -39,6 +39,10 @@ class RegionObservation:
     source_electrode: int | None = None
     target_electrode: int | None = None
     binding_sha256: str = ''
+    preview_candidate: dict | None = None
+    scene_complete: bool = True
+    scene_count: int = 0
+    motion_priority: bool = False
 
     @property
     def processing_ms(self):return (self.completed_perf_ns-self.started_perf_ns)/1e6
@@ -69,7 +73,7 @@ class PriorityVisionDetector:
 
     def __init__(self,factory,output,regions=(),inspection_roi=None,task_period_s=.1,
                  max_task_age_s=.25,max_inspection_age_s=1.,inspection_period_s=1.,
-                 clock_policy='live',save_masks=True,inspection_enabled=True):
+                 clock_policy='live',save_masks=True,inspection_enabled=True,same_frame_groups=False):
         for value in (task_period_s,max_task_age_s,max_inspection_age_s):
             if type(value) not in (int,float) or not math.isfinite(value) or value<=0:
                 raise ValueError('positive finite scheduling/age parameters required')
@@ -82,6 +86,9 @@ class PriorityVisionDetector:
         self.task_period_s=float(task_period_s);self.max_task_age_s=float(max_task_age_s)
         self.max_inspection_age_s=float(max_inspection_age_s);self.inspection_period_s=float(inspection_period_s)
         self.clock_policy=clock_policy;self.inspection_enabled=bool(inspection_enabled)
+        if same_frame_groups and self.inspection_enabled:raise ValueError('same-frame groups do not use inspection')
+        self.same_frame_groups=same_frame_groups
+        self.group_generation=0;self.group_parts={};self.group_completed=0
         self.condition=threading.Condition();self.stopping=threading.Event();self.finishing=threading.Event()
         self.journal=RegionJournal(self.output,save_masks);self.log=self.journal.csv
         self.latest=None;self.generation=0;self.last_key=None;self.last_time=None;self.last_domain=None
@@ -97,7 +104,7 @@ class PriorityVisionDetector:
         self.queue_overwrites=0;self.result_overwrites=0;self.cancelled_jobs=0
         self.preview_queue_overwrites=0;self.source_queue_overwrites=0;self.delivered_sdk_number_gaps=0
         self._last_capture=None;self._last_submit=None;self._last_claimed_generation=0;self.receive_fps=0.
-        self.ready=False;self.error='';self.predictor=None
+        self.ready=False;self.error='';self.predictor=None;self.recording_segment=None
         self.worker=threading.Thread(target=self._run,args=(factory,),name='priority-vision-inference',daemon=True)
         self.worker.start()
 
@@ -111,14 +118,20 @@ class PriorityVisionDetector:
         if len(result)!=len(values):raise ValueError('duplicate task region ID')
         return result
 
-    def _event(self,event,region='',capture='',detail=''):
-        self.log.append('events',dict(event=event,host_perf_counter_ns=time.perf_counter_ns(),
-            region_id=region,capture_identity=capture,detail=detail))
+    def _event(self,event,region='',capture='',detail='',*,packet=None):
+        row=dict(event=event,host_perf_counter_ns=time.perf_counter_ns(),
+            region_id=region,capture_identity=capture,detail=detail)
+        self.log.append('events',row)
+        segment=self.recording_segment
+        if packet is not None and segment is not None:segment.append(packet,'events',row)
 
     def update_regions(self,regions):
         fresh=self._region_map(regions)
         with self.condition:
             if self.stopping.is_set() or self.finishing.is_set():return False
+            if self.same_frame_groups and self.regions!=fresh:
+                self.jobs.clear();self.group_parts.clear();self.results.clear()
+                self.source_floor_generation=self.generation+1
             for key,region in fresh.items():
                 if self.regions.get(key)!=region:
                     self.min_generation[key]=self.generation+1
@@ -135,15 +148,15 @@ class PriorityVisionDetector:
     def submit(self,packet):
         with self.condition:
             if self.stopping.is_set() or self.finishing.is_set() or self.journal.error:return False
-            key=(packet.video_id,packet.capture_identity)
-            same=self.last_key is not None and key[0]==self.last_key[0]
+            key=(packet.video_id,*packet.capture_key)
+            same=self.last_key is not None and key[:2]==self.last_key[:2]
             history=self.source_history.get(key[0])
-            if history is not None and key[1]<=history[0]:
-                self.duplicate_frames+=1;self._event('duplicate_or_old_frame',capture=key[1]);return False
+            if history is not None and packet.capture_key<=history[0]:
+                self.duplicate_frames+=1;self._event('duplicate_or_old_frame',capture=packet.capture_identity);return False
             stamp=packet.timestamp_s;domain=packet.timestamp_clock_domain
             old_stamp=None if history is None else history[1].get(domain)
             if not math.isfinite(stamp) or (old_stamp is not None and stamp<=old_stamp):
-                self.temporal_conflicts+=1;self._event('time_conflict',capture=key[1]);return False
+                self.temporal_conflicts+=1;self._event('time_conflict',capture=packet.capture_identity);return False
             if history is None and len(self.source_history)>=16:
                 self._event('source_history_capacity');return False
             now=time.perf_counter_ns()
@@ -158,13 +171,18 @@ class PriorityVisionDetector:
             if self.last_key is not None and (not same or domain!=self.last_domain or packet.image_bgr.shape!=self.last_shape):
                 self.jobs.clear();self.results.clear();self.scan_keys.clear();self.last_task_keys.clear()
                 self.source_floor_generation=self.generation+1
-                self._event('source_or_clock_changed',capture=key[1])
+                self.group_parts.clear()
+                self.next_due.clear()
+                self._event('source_or_clock_changed',capture=packet.capture_identity,detail=str(key))
             self.last_key=key;self.last_time=stamp;self.last_domain=domain;self._last_capture=capture
             stamps={} if history is None else dict(history[1]);stamps[domain]=stamp
-            self.source_history[key[0]]=(key[1],stamps);self.last_shape=packet.image_bgr.shape
+            self.source_history[key[0]]=(packet.capture_key,stamps);self.last_shape=packet.image_bgr.shape
             self.source_queue_overwrites=max(self.source_queue_overwrites,packet.timing.queue_overwrites if packet.timing else 0)
-            image=packet.image_bgr.copy();image.flags.writeable=False
-            owned=replace(packet,image_bgr=image)
+            image=packet.image_bgr
+            owned=packet
+            if image.flags.writeable or not image.flags.owndata:
+                image=image.copy();image.flags.writeable=False
+                owned=replace(packet,image_bgr=image)
             self.generation+=1;self.latest=(owned,now,self.generation)
             self.submitted+=1;self.condition.notify_all()
             return True
@@ -178,6 +196,13 @@ class PriorityVisionDetector:
             for key in tuple(self.results):
                 if key!='__inspection__':return self.results.pop(key)
             return self.results.pop('__inspection__',None)
+
+    def poll_group(self):
+        with self.condition:
+            if not self.same_frame_groups or not self.results:return ()
+            complete=tuple(self.results.values())
+            self.results.clear()
+            return complete
 
     def stop(self):
         with self.condition:
@@ -201,6 +226,16 @@ class PriorityVisionDetector:
         if self.finishing.is_set():return next(iter(self.jobs.values()),None)
         if self.latest is None:return None
         packet,_,generation=self.latest;now=time.perf_counter()
+        if self.same_frame_groups:
+            if self.jobs:return next(iter(self.jobs.values()))
+            if generation<=self.group_generation or generation<self.source_floor_generation:return None
+            self.group_generation=generation;self.group_parts.clear()
+            try:
+                self.jobs={k:self._job(r,self.latest) for k,r in self.regions.items()}
+            except ValueError as exc:
+                self._event('invalid_group',capture=packet.capture_identity,detail=str(exc))
+                return None
+            return next(iter(self.jobs.values()),None)
         ids=tuple(self.regions)
         for offset in range(len(ids)):
             index=(self.round_robin+offset)%len(ids);key=ids[index];region=self.regions[key]
@@ -230,6 +265,9 @@ class PriorityVisionDetector:
             region=TaskRegion('__inspection__',(tile.core_x,tile.core_y,tile.core_w,tile.core_h),self.scan_cycles)
             return self._job(region,self.latest,inspection=True,tiles=(tile,),cycle_end=self.scan_cursor==0)
         return None
+
+    def _prepare_work(self):
+        """Worker-side preparation outside the acquisition lock."""
 
     def _age(self,job,ended):
         age=(ended-job.submitted)/1e9
@@ -279,12 +317,23 @@ class PriorityVisionDetector:
             if error:self.failed+=1
             elif job.inspection:self.scan_completed+=1
             else:self.completed+=1
-            if job.region.region_id in self.results:self.result_overwrites+=1
-            self.results[job.region.region_id]=result
-        relative=self.journal.mask(f'masks/{job.region.region_id}/{sequence:08d}.png',mask) if mask is not None else ''
+            if self.same_frame_groups:
+                self.group_parts[job.region.region_id]=result
+                if self.group_parts.keys()==self.regions.keys():
+                    self.result_overwrites+=len(self.results)
+                    self.results=OrderedDict(self.group_parts)
+                    if all(r.mask is not None for r in self.results.values()):self.group_completed+=1
+                    self.group_parts.clear()
+            else:
+                if job.region.region_id in self.results:self.result_overwrites+=1
+                self.results[job.region.region_id]=result
+        filename=f'masks/{job.region.region_id}/{sequence:08d}.png'
+        relative=self.journal.mask(filename,mask) if mask is not None else ''
         row=dict(sequence=sequence,region_id=result.region_id,epoch=result.epoch,kind=result.kind,
             source_electrode=result.source_electrode,target_electrode=result.target_electrode,binding_sha256=result.binding_sha256,
             video_id=job.packet.video_id,frame_id=job.packet.frame_id,capture_identity=job.packet.capture_identity,
+            capture_epoch=job.packet.capture_key[0],
+            host_receive_perf_counter_ns=job.packet.timing.receive_perf_counter_ns if job.packet.timing else None,
             source_timestamp_s=job.packet.timestamp_s,clock_domain=job.packet.timestamp_clock_domain,
             timing_json=json.dumps(asdict(job.packet.timing) if job.packet.timing else None),
             roi=json.dumps(result.roi),source_shape=json.dumps(job.packet.image_bgr.shape),tile_count=result.tile_count,
@@ -295,6 +344,8 @@ class PriorityVisionDetector:
             components=json.dumps(parts),foreground_px=int(np.count_nonzero(mask)) if mask is not None else '',
             mask_path=relative,mask_pixels_sha256=hashlib.sha256(mask.tobytes()).hexdigest() if mask is not None else '',error=error)
         self.log.append('regions',row)
+        segment=self.recording_segment
+        if segment is not None:segment.region(job.packet,row,filename,mask)
         if job.inspection and job.cycle_end:
             with self.condition:
                 self.scan_cycles+=1;self.scan_next_cycle=time.perf_counter()+self.inspection_period_s
@@ -306,22 +357,51 @@ class PriorityVisionDetector:
             self.predictor=factory();self.ready=True;self._event('model_ready')
             while not self.stopping.is_set():
                 if self.journal.error:raise RuntimeError(self.journal.error)
+                self._prepare_work()
                 with self.condition:
                     if self.finishing.is_set() and not self.jobs:break
                     job=self._choose()
-                    if job is None:self.condition.wait(.01);continue
+                    if job is None:
+                        if not (getattr(self,"_survey",None) and not self.field_state.tracks):
+                            self.condition.wait(.01)
+                        continue
                 tile=job.tiles[job.index]
                 error=''
                 age,_=self._age(job,time.perf_counter_ns())
                 limit=self.max_inspection_age_s if job.inspection else self.max_task_age_s
-                if age>limit:
+                # In single-watch recording, finish an already started source frame
+                # for the offline journal. _finish still marks late results invalid.
+                finish_started_watch = not self.inspection_enabled and len(self.regions)==1 and job.index>0
+                if age>limit and not finish_started_watch and not (self.same_frame_groups and
+                        (job.index>0 or any(part.mask is not None for part in self.group_parts.values()))):
                     self.stale_inputs+=1;error='stale_input'
                     self._event('stale_input',job.region.region_id,job.packet.capture_identity)
                 else:
                     self._event('tile_started',job.region.region_id,job.packet.capture_identity,
                                 json.dumps(dict(core=[tile.core_x,tile.core_y,tile.core_w,tile.core_h])))
                     try:
-                        predicted=self.predictor.predict_batch([extract_tile(job.packet.image_bgr,tile)])
+                        observer=getattr(self,"e1",None)
+                        timed=observer is not None and not observer.closed and not observer.blocked
+                        profile=timed or getattr(self,"profile_tiles",False)
+                        if hasattr(self.predictor,"profile_tiles"):self.predictor.profile_tiles=profile
+                        reuse=timed and getattr(self,"_tile_generation",None)==job.generation
+                        key=(tile.input_x,tile.input_y)
+                        cached=self._tile_cache.get(key) if reuse else None
+                        if cached is None:
+                            predicted=self.predictor.predict_batch([extract_tile(job.packet.image_bgr,tile)])
+                            if timed:
+                                if not reuse:self._tile_cache={};self._tile_generation=job.generation
+                                if len(self._tile_cache)<self.MAX_REGIONS:self._tile_cache[key]=predicted
+                        else:predicted=cached
+                        if profile:
+                            detail=dict(kind="tile",id=job.region.region_id,sdk=job.packet.capture_identity,
+                                epoch=job.packet.capture_key[0],receive_ns=job.packet.timing.receive_perf_counter_ns,
+                                clock_policy=self.clock_policy,
+                                submitted_ns=job.submitted,job_ns=job.started,end_ns=time.perf_counter_ns(),
+                                reused=cached is not None,timing=None if cached is not None else
+                                getattr(self.predictor,"tile_timing",None))
+                            if timed:observer.log.put(detail)
+                            else:self._event("tile_profile",job.region.region_id,job.packet.capture_identity,json.dumps(detail))
                         if len(predicted)!=1:raise ValueError('one tile output required')
                         x,y,_,_=job.region.roi
                         local=Tile(tile.core_x-x,tile.core_y-y,tile.core_w,tile.core_h)
@@ -341,6 +421,8 @@ class PriorityVisionDetector:
             manifest=dict(schema='dmf_priority_sensing_session_v1',control_output=False,arrival_evaluated=False,
                 identity_verified=False,physical_exposure_verified=False,rolling_regions_not_one_frame=True,
                 task_period_s=self.task_period_s,max_task_age_s=self.max_task_age_s,
+                inspection_enabled=self.inspection_enabled,
+                same_frame_groups=self.same_frame_groups,group_completed=self.group_completed,
                 max_inspection_age_s=self.max_inspection_age_s,clock_policy=self.clock_policy,
                 regions=[asdict(r) for r in self.regions.values()],inspection_roi=self.inspection_roi,
                 submitted=self.submitted,task_completed=self.completed,scan_completed=self.scan_completed,

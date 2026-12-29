@@ -1,0 +1,10 @@
+{
+  "schema": "dmf_priority_regions_v1",
+  "note": "Pixel observations only, for this camera installation/step; check every box on the live image.",
+  "follow_open_loop": false,
+  "pixel_regions": [
+    {"region_id":"lower","roi":[1239,2068,336,216]},
+    {"region_id":"upper_left","roi":[1239,1468,216,216]},
+    {"region_id":"upper_right","roi":[1479,1468,216,216]}
+  ]
+}

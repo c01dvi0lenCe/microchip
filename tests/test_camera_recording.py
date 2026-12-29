@@ -24,6 +24,7 @@ class PhotoController(CameraControllerMixin):
         self.states = []
         self.root = SimpleNamespace(after=lambda delay, callback: self.callbacks.append(callback))
         self.btn_camera_photo = SimpleNamespace(config=lambda **values: self.states.append(values))
+        self._camera_preview_target_size = lambda: (520, 520)
 
     def is_simulation_mode(self):
         return False
@@ -49,7 +50,8 @@ class CameraRecordingDisplayTests(unittest.TestCase):
                     patch("controllers.camera_controller.datetime") as clock:
                 clock.now.return_value = fixed
                 recording = controller._camera_recording_output_path()
-                self.assertEqual(recording.parent.name, "2026-10-14")
+                self.assertEqual(recording.parent.parent.name, "2026-10-14")
+                self.assertEqual(recording.parent.name,recording.stem)
                 self.assertTrue(recording.name.startswith("camera_20261014_"))
                 controller.take_camera_photo()
                 controller.wait_for_photo()
@@ -69,11 +71,21 @@ class CameraRecordingDisplayTests(unittest.TestCase):
         controller._hardware_camera_queue = queue.Queue()
         controller._hardware_camera_queue.put(SimpleNamespace(image_bgr=bgr))
         shown = []
-        controller._show_camera_frame = shown.append
+        controller._show_camera_frame = lambda frame, **kwargs: shown.append(frame)
         controller._poll_hardware_camera()
         self.assertIs(controller.latest_camera_frame_bgr, bgr)
         np.testing.assert_array_equal(shown[0], np.full((4, 4, 3), [227, 101, 19], dtype=np.uint8))
         np.testing.assert_array_equal(bgr, np.full((4, 4, 3), [19, 101, 227], dtype=np.uint8))
+
+    def test_large_bgr_preview_reduces_before_color_conversion_and_retains_native_geometry(self):
+        bgr = np.full((1200, 1800, 3), [19, 101, 227], dtype=np.uint8)
+        controller = PhotoController(bgr)
+        with patch.object(controller, '_show_camera_frame') as show, \
+                patch('controllers.camera_controller.cv2.cvtColor', wraps=cv2.cvtColor) as convert:
+            controller._show_camera_bgr(bgr)
+        self.assertEqual(convert.call_args.args[0].shape, (347, 520, 3))
+        self.assertEqual(show.call_args.kwargs['native_size'], (1800, 1200))
+        self.assertIs(controller.latest_camera_frame_bgr, bgr)
 
     def test_photo_preserves_pixels_on_unicode_path_without_imwrite(self):
         frame = np.arange(48 * 64 * 3, dtype=np.uint8).reshape(48, 64, 3)

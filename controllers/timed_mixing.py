@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import math
 
-STUCK_ON_IDS = frozenset({90, 337, 393})
-STUCK_OFF_IDS = frozenset({399, 400})
+STUCK_ON_IDS = frozenset({91, 337, 393})
+STUCK_OFF_IDS = frozenset({399, 400, 405})
 TESTED_FAULT_IDS = STUCK_ON_IDS | STUCK_OFF_IDS
 
 

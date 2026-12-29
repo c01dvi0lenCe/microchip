@@ -40,7 +40,7 @@ class UiControllerMixin:
         manual_page = tk.Frame(self.main_notebook, bg=self.colors["bg"])
         auto_page = tk.Frame(self.main_notebook, bg=self.colors["bg"])
         self.main_notebook.add(manual_page, text="手动电极")
-        self.main_notebook.add(auto_page, text="自动化路径规划")
+        self.main_notebook.add(auto_page, text="路径规划" if self._operator_only else "自动化路径规划")
         if self._research_ui_enabled:
             # Explicit opt-in retained only for research adapter regression.
             self.experiment_page = tk.Frame(self.main_notebook, bg=self.colors["bg"])
@@ -48,12 +48,11 @@ class UiControllerMixin:
             self._build_experiment_page(self.experiment_page)
             self.main_notebook.bind("<<NotebookTabChanged>>", self.on_experiment_tab_changed)
 
-        if self._operator_only:self._build_operator_manual_controls(manual_page)
-        else:self._build_timed_mixing_controls(manual_page)
+        if not self._operator_only:self._build_timed_mixing_controls(manual_page)
         self.manual_matrix_card, self.manual_canvas = self._build_matrix_card(
             manual_page,
             "手动电极阵列",
-            "按画布用途选择开关或任务选点；选点不点亮电极" if self._operator_only else "手动页：只显示电极开关状态，点击任意电极切换开关",
+            "点击电极切换开关" if self._operator_only else "手动页：只显示电极开关状态，点击任意电极切换开关",
             manual=True,
         )
         self.manual_matrix_card.pack(fill="both", expand=True)
@@ -62,8 +61,8 @@ class UiControllerMixin:
         else:self._build_auto_control_card(auto_page)
         self.path_matrix_card, self.path_canvas = self._build_matrix_card(
             auto_page,
-            f"{self.rows}x{self.cols} 自动化路径规划画布",
-            "视觉任务未就绪；开环任务请在手动电极页设置" if self._operator_only else "自动页：点击画布设置当前路径任务点、储液池、目标电极或障碍物",
+            "路径规划画布" if self._operator_only else f"{self.rows}x{self.cols} 自动化路径规划画布",
+            "" if self._operator_only else "自动页：点击画布设置当前路径任务点、储液池、目标电极或障碍物",
             manual=False,
         )
         self.path_matrix_card.pack(fill="both", expand=True)
@@ -99,7 +98,8 @@ class UiControllerMixin:
             self.main_splitter.sash_place(0, int(total_w * 0.57), 0)
 
     def _build_header(self):
-        header = tk.Frame(self.root, bg=self.colors["header_bg"], height=52)
+        compact=self.root.winfo_screenheight()<=768
+        header = tk.Frame(self.root, bg=self.colors["header_bg"], height=30 if compact else 52)
         header.pack(fill="x")
         header.pack_propagate(False)
 
@@ -113,7 +113,7 @@ class UiControllerMixin:
             fg=self.colors["header_text"],
             font=(self.font_family, 14, "bold"),
         )
-        self.title_label.pack(anchor="w", pady=(11, 0))
+        self.title_label.pack(anchor="w", pady=(0 if compact else 11, 0))
 
         self.connection_badge = tk.Label(
             header,
@@ -130,18 +130,15 @@ class UiControllerMixin:
         self.system_control_card = card
         card.pack(fill="x", pady=(0, 6))
 
-        tk.Label(
-            card,
-            text="系统控制",
-            bg=self.colors["panel"],
-            fg=self.colors["text"],
-            font=(self.font_family, 10, "bold"),
-        ).pack(anchor="w", padx=10, pady=(6, 2))
+        if self.root.winfo_screenheight()>768:
+            tk.Label(card,text="系统控制",bg=self.colors["panel"],fg=self.colors["text"],
+                     font=(self.font_family, 10, "bold")).pack(anchor="w", padx=10, pady=(6, 2))
 
         row = tk.Frame(card, bg=self.colors["panel"])
         row.pack(fill="x", padx=10, pady=(0, 4))
 
-        tk.Label(row, text="运行模式", bg=self.colors["panel"], fg=self.colors["text"]).pack(side="left")
+        if not self._operator_only:
+            tk.Label(row, text="运行模式", bg=self.colors["panel"], fg=self.colors["text"]).pack(side="left")
         self.mode_combobox = ttk.Combobox(
             row,
             width=8,
@@ -149,7 +146,7 @@ class UiControllerMixin:
             textvariable=self.mode_var,
             values=("仿真", "实物"),
         )
-        self.mode_combobox.pack(side="left", padx=(6, 12))
+        if not self._operator_only:self.mode_combobox.pack(side="left", padx=(6, 12))
         self.mode_combobox.bind("<<ComboboxSelected>>", self.on_mode_changed)
         if self._operator_only or self._simulation_only:
             self.mode_combobox.config(values=(self.mode_var.get(),),state='disabled')
@@ -532,7 +529,7 @@ class UiControllerMixin:
             )
             self.btn_clear_manual_droplet.pack(side="left")
 
-        compact_cycle = manual and not self._simulation_only
+        compact_cycle = manual and not self._simulation_only and not self._operator_only
         legend_parent = card
         if compact_cycle:
             legend_parent = tk.Frame(card, bg=self.colors['panel'])
@@ -546,14 +543,21 @@ class UiControllerMixin:
         self.matrix_legends["manual" if manual else "auto"] = legend
         self._refresh_matrix_legend(manual=manual)
 
+        if manual and self._operator_only:
+            from .complementary_pair import PairControls
+            self.pair_controls=PairControls(self,card)
+
         holder = tk.Frame(card, bg=self.colors["panel_alt"], bd=1, relief="solid")
-        holder.pack(padx=8, pady=(0, 8))
+        stretch=self._operator_only and not manual
+        holder.pack(padx=3 if stretch else 8,pady=(0,3 if stretch else 8),
+                    fill='both' if stretch else 'none',expand=stretch)
         holder.pack_propagate(False)
         holder.config(width=660, height=610)
 
         canvas = tk.Canvas(holder, bg=self.colors["panel_alt"], width=650, height=600, highlightthickness=0)
         canvas.view_role = "manual" if manual else "auto"
-        canvas.pack(padx=4, pady=4)
+        canvas.pack(padx=2 if stretch else 4,pady=2 if stretch else 4,
+                    fill='both' if stretch else 'none',expand=stretch)
         canvas.bind("<Configure>", lambda _evt: self._draw_matrix_canvas())
         canvas.bind("<Button-1>", lambda event: self.on_matrix_click(event, manual=manual))
         canvas.bind("<Motion>", self.on_matrix_motion)
@@ -563,8 +567,8 @@ class UiControllerMixin:
     def _legend_items_for_matrix(self, manual=False):
         if self._operator_only:
             return [('命令激活',self.colors['btn_on'],'white'),
-                    ('故障／保护提醒','#F6D5D5',self.colors['text']),
-                    ('任务路径',self.colors['path'],self.colors['text'])]
+                    ('故障／保护提醒','#F6D5D5',self.colors['text'])] + (
+                    [] if manual else [('任务路径',self.colors['path'],self.colors['text'])])
         if not manual and self._open_loop_view_active():
             return [('命令激活',self.colors['btn_on'],'white'),
                     ('故障／保护提醒','#F6D5D5',self.colors['text']),
@@ -706,7 +710,7 @@ class UiControllerMixin:
         self.camera_label = tk.Label(
             camera_container,
             bg=self.colors["panel_alt"],
-            text="仿真视觉预览未开启",
+            text="工业相机预览未开启" if self._operator_only else "仿真视觉预览未开启",
             font=(self.font_family, 11),
             fg=self.colors["muted"],
         )
@@ -714,6 +718,8 @@ class UiControllerMixin:
         if self._operator_only:
             self.camera_label.bind('<ButtonPress-1>',self._vision_roi_press)
             self.camera_label.bind('<ButtonRelease-1>',self._vision_roi_release)
+            self.camera_label.bind('<B1-Motion>',self._vision_roi_motion)
+            self.camera_label.bind('<Escape>',self._cancel_vision_selection)
         return card
 
     def is_simulation_mode(self):

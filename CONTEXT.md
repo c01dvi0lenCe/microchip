@@ -2,9 +2,19 @@
 
 This context describes the concepts used to plan, simulate, observe, and control droplets on the active-matrix digital microfluidic chip.
 
+**Chapter 3 hardware development order (2026-11-28):** single-droplet fixed-route
+vision control first, measured parallel capacity second, capacity-constrained
+global scheduling third. Only the first stage is active. A replay, an in-memory
+transaction, and a physical transport result are different evidence. Physical
+automatic switching remains disabled. See the [phase-one acceptance record](docs/chapter3-single-first.md).
+
+Single transport now compares two shadow policies on the same named mask:
+body arrival on B and leading contact with C. Neither establishes release of A.
+See the [B/C implementation and recorded evidence](docs/chapter3-single-transport-bc.md).
+
 ## Language
 
-**Single-electrode cyclic ON/OFF test** (2026-11-08):
+**Historical single-electrode cyclic ON/OFF test** (2026-11-08; compatibility profile only as of 2026-12-02):
 One explicitly selected pixel repeats ON250ms/OFF250ms through the existing atomic
 transaction client until stopped. A single manual-page toggle button owns the shared
 timed-task worker and excludes other electrode tasks. Dwell starts after APPLIED
@@ -61,10 +71,27 @@ for APPLIED before its dwell; it does not claim stable visual arrival or replace
 the existing merge-and-visual-mixing operation.
 
 **Hardware fault reminder**:
-User-reported stuck-on faults (90, 337, 393) plus their orthogonal core neighbors,
-and stuck-off faults (399, 400) without neighbor expansion, shown in red as a
-visual reminder only. These are not simulation fault injections or routing
-obstacles; manual electrode activation remains permitted by explicit choice.
+User-reported stuck-on faults (91, 337, 393) plus their orthogonal core neighbors,
+and stuck-off faults (399, 400, 405) without neighbor expansion. These are red reminders
+for manual operation, not fault injections into the frozen simulations. The real open-loop
+preflight excludes them. In the current ZJU bench recipe the operator verifies
+loaded outlets 401/403/407/411/413/415 before starting. Those six outlets stay
+ON throughout the task. All large supply pads, including the unused 406, stay
+OFF. Each outlet supplies five of the 30 target drops. This is a command plan,
+not an observed inventory. The intact pattern is two rows up and one column
+left of the frozen simulation. Non-dispensing traffic avoids every live outlet's
+pull-risk neighborhood; only its own drop may enter its straight dispensing lane.
+Emergency release is unchanged. For the 411 lane the acknowledged states are
+411; 411+387; 411+387+367; 411+367. Each overlap holds at least one second
+from its APPLIED. Only the first core pad is released; subsequent movement
+still needs an operator step. The same sequence applies during paused refill.
+The ZJU operator profile limits a phase to 50 moving droplets and 50 ON
+electrodes including reservoirs and holds; these are software caps, not measured
+bench capacity. There is no numeric startup dialog. Pausing
+allows manual edits outside fault/hold protections. Resume matches visible
+dark sample sites including outlets, not the last commanded frame. A unique
+live match can restore a hold; an explicit operator position confirmation can
+instead authorize exactly one subsequent phase, separately from vision evidence.
 An acknowledged off command is not proof of physical isolation of a stuck-on electrode.
 
 **Splitting**:

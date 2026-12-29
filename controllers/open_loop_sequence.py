@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
 from dmf.layout import cell_from_electrode_id
@@ -27,11 +27,78 @@ def _group_id(group):
     return group
 
 
+def four_cell_choices(start,target):
+    """Clockwise 2x2 footprints containing both endpoints, including at the board edge."""
+    r,c=cell_from_electrode_id(_core_id(start))
+    _core_id(target)
+    rings=[]
+    for top in (r-1,r):
+        for left in (c-1,c):
+            if not (0<=top<19 and 0<=left<19):continue
+            a=top*20+left+1
+            ring=(a,a+1,a+21,a+20)
+            if target in ring:rings.append(ring)
+    return rings
+
+
 def _hold_id(eid):
     if isinstance(eid, bool) or not isinstance(eid, int):
         raise ValueError(f'保持电极须为已有布局整数编号: {eid!r}')
     cell_from_electrode_id(eid)
     return eid
+
+
+def compile_picked_routes(pairs, obstacles, active=(), forbidden=None):
+    """Existing core droplets occupy their starting cells even while waiting."""
+    from dmf.layout import CORE_CELLS, electrode_id
+    from dmf.planning.astar import AStarPlanner
+    from dmf.planning.picked_detours import schedule_picked_detours
+    from dmf.planning.scheduler import schedule_multi_paths
+    active=frozenset(active)
+    forbidden=set(reminder_ids() if forbidden is None else forbidden)
+    blocked=set(obstacles)|{cell_from_electrode_id(i) for i in forbidden}
+    planner=AStarPlanner(valid_cells=CORE_CELLS)
+    pairs={f'D{k}':pair for k,pair in enumerate(pairs,1) if any(c is not None for c in pair)}
+    if not pairs:raise ValueError('请先在画布点选起点和终点')
+    if len(pairs)>50:raise ValueError('最多 50 滴')
+    if len(pairs)==1 and 'D1' in pairs:pairs={'移动':pairs['D1']}
+    stationary={s for s,t in pairs.values() if s is not None and s==t}
+    fixed_risk={v for s in stationary for v in pull_risk_neighbors(s)}
+    paths={}
+    for group,(start,end) in pairs.items():
+        if start is None or end is None:raise ValueError(f'{group} 尚缺'+('起点' if start is None else '终点'))
+        path=planner.plan(start,end,blocked if start==end else blocked|fixed_risk)
+        if not path:raise ValueError(f'{group} 在当前障碍下没有可用路线')
+        paths[group]=path
+    for idx in (0,-1):
+        compile_routes({g:[electrode_id(*p[idx])] for g,p in paths.items()},forbidden_ids=forbidden)
+    last_rejection = None
+    for order in (list(paths),list(reversed(paths))):
+        scheduled=schedule_multi_paths([paths[g] for g in order],max_wait_steps=40,hold_start_during_delay=True)
+        if scheduled:
+            routes={g:tuple(electrode_id(*c) for c in p) for g,p in zip(order,scheduled)}
+            try:
+                plan=compile_routes({g:routes[g] for g in paths},initial_active_ids=active,forbidden_ids=forbidden)
+            except ValueError as exc:
+                last_rejection = exc
+                continue
+            if len(plan.active_at(0))>50:raise ValueError('液滴与额外保持电极合计超过 50 极')
+            return plan
+    # A detour must not turn an unrelated energized electrode into a route
+    # electrode that the startup transaction would then clear.
+    held = active - {electrode_id(*v) for endpoints in pairs.values() for v in endpoints}
+    for idx in (0,-1):
+        compile_routes({g:[electrode_id(*p[idx])] for g,p in paths.items()},
+                       hold_ids=held, forbidden_ids=forbidden)
+    hold_zone = {v for eid in held for v in pull_risk_neighbors(cell_from_electrode_id(eid))}
+    alternate = schedule_picked_detours(pairs, blocked | hold_zone, paths)
+    if alternate:
+        routes = {g:tuple(electrode_id(*v) for v in alternate[g]) for g in pairs}
+        plan = compile_routes(routes, initial_active_ids=active, forbidden_ids=forbidden)
+        if len(plan.active_at(0))>50:raise ValueError('液滴与额外保持电极合计超过 50 极')
+        return replace(plan, used_detour_search=True)
+    reason = f'；{last_rejection}' if last_rejection else ''
+    raise ValueError(f'已尝试等待和自动绕行，本次搜索未找到满足间距的逐拍路线{reason}')
 
 
 @dataclass(frozen=True)
@@ -82,6 +149,7 @@ class OpenLoopPlan:
     routes: Mapping[str, tuple[int, ...]]
     hold_ids: frozenset[int] = frozenset()
     startup_clear_ids: frozenset[int] = frozenset()
+    used_detour_search: bool = False
     length: int = field(init=False)
 
     def __post_init__(self):
@@ -151,7 +219,7 @@ def compile_routes(routes: Mapping[str, Sequence[int]], *, hold_ids=(), initial_
     """
     if not isinstance(routes, Mapping) or not routes:
         raise ValueError('至少需要一组路径')
-    forbidden = frozenset(_core_id(eid) for eid in (reminder_ids() if forbidden_ids is None else forbidden_ids))
+    forbidden = frozenset(_hold_id(eid) for eid in (reminder_ids() if forbidden_ids is None else forbidden_ids))
     holds = frozenset(_hold_id(eid) for eid in hold_ids)
     frozen = {}
     for group, route in routes.items():
@@ -285,7 +353,7 @@ class TimedPlanSequence:
         self._pending_resume_anchor = None
         return self.pending
 
-    def applied(self, target, at):
+    def _check_applied(self, target, at):
         # A worker's actual ACK receive stamp may precede a later UI poll or
         # resume while its result is queued. Its causal floor is this request,
         # not the latest UI observation; never rewrite the recorded ACK stamp.
@@ -295,6 +363,10 @@ class TimedPlanSequence:
         if at < self._pending_requested_at:
             raise ValueError('APPLIED predates its pending request')
         self._last_time = max(self._last_time, at)
+        return at
+
+    def applied(self, target, at):
+        at = self._check_applied(target, at)
         if isinstance(target, StartupClear):
             self._startup_clear = self.pending = None
             self._pending_requested_at = self._pending_resume_anchor = None

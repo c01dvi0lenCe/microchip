@@ -83,13 +83,15 @@ class CompilePlanTests(unittest.TestCase):
             compile_routes({})
 
     def test_default_forbidden_covers_exact_current_reminders(self):
-        self.assertEqual(len(reminder_ids()), 16)
+        self.assertEqual(len(reminder_ids()), 17)
         for eid in reminder_ids():
             with self.subTest(eid=eid), self.assertRaises(ValueError):
                 compile_routes({'a': [eid]})
         self.assertEqual(compile_routes({'a': [90]}, forbidden_ids=()).routes['a'], (90,))
         with self.assertRaises(ValueError):
             compile_routes({'a': [1]}, hold_ids=[90])
+        with self.assertRaises(ValueError):
+            compile_routes({'a': [1]}, hold_ids=[405])
 
     def test_initial_same_adjacent_and_diagonal_targets_rejected(self):
         for b in (1, 2, 21, 22):
